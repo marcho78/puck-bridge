@@ -70,7 +70,7 @@ ApplicationWindow {
 
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
-    Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.toggleServer() }
+    Shortcut { sequence: "Ctrl+Shift+S"; enabled: !win.typing; onActivated: backend.toggleServer() }
     Shortcut { sequence: "Ctrl+R"; enabled: !win.typing; onActivated: backend.restartBridge() }
     Shortcut { sequence: "E"; enabled: !win.typing; onActivated: nameDialog.open() }
     Shortcut { sequence: "U"; enabled: !win.typing; onActivated: backend.copyUrl() }
@@ -614,7 +614,10 @@ ApplicationWindow {
         id: shortcutDialog
         objectName: "shortcutDialog"
         anchors.centerIn: Overlay.overlay
+        width: Math.min(540, win.width - 48)
         modal: true
+        focus: true
+        padding: 20
         title: qsTr("New Shortcut")
         Material.roundedScale: theme.radius
         background: Rectangle {
@@ -624,33 +627,385 @@ ApplicationWindow {
             radius: theme.radius
         }
         standardButtons: Dialog.Ok | Dialog.Cancel
+
+        // 0 = Keyboard Shortcut, 1 = Command
+        property int scType: 0
+        property int appIdx: 0
+        property string selectedAppId: ""
+        property string selectedAppName: qsTr("Active Window (Any App)")
+        property string selectedCategory: "any"
+        property var appPresets: []
+        property bool modCtrl: false
+        property bool modSuper: false
+        property bool modAlt: false
+        property bool modShift: false
+        property string keyToken: ""
+        property bool recording: false
+
+        function selectAppIndex(idx) {
+            var list = backend.installedApps
+            if (!list || list.length === 0) return
+            if (idx < 0 || idx >= list.length) idx = 0
+            appIdx = idx
+            var item = list[idx]
+            selectedAppId = item.id || ""
+            selectedAppName = item.name || ""
+            selectedCategory = item.category || "any"
+            appPresets = backend.presetsForApp(selectedCategory)
+            scType = (selectedCategory === "system") ? 1 : 0
+        }
+
+        function applyPreset(preset) {
+            scNameField.text = preset.slug || ""
+            if (preset.isCommand) {
+                scType = 1
+                scCmdField.text = preset.command || ""
+                return
+            }
+            scType = 0
+            modCtrl = false
+            modSuper = false
+            modAlt = false
+            modShift = false
+            var parts = (preset.combo || "").split("+")
+            var k = ""
+            for (var i = 0; i < parts.length; ++i) {
+                var p = parts[i].trim()
+                var low = p.toLowerCase()
+                if (low === "ctrl") modCtrl = true
+                else if (low === "super" || low === "meta" || low === "logo") modSuper = true
+                else if (low === "alt") modAlt = true
+                else if (low === "shift") modShift = true
+                else k = p
+            }
+            scKeyField.text = k
+        }
+
+        function keyNameFromEvent(event) {
+            switch (event.key) {
+            case Qt.Key_Return:
+            case Qt.Key_Enter: return "Enter"
+            case Qt.Key_Escape: return "Esc"
+            case Qt.Key_Tab:
+            case Qt.Key_Backtab: return "Tab"
+            case Qt.Key_Space: return "Space"
+            case Qt.Key_Backspace: return "Backspace"
+            case Qt.Key_Delete: return "Delete"
+            case Qt.Key_Up: return "Up"
+            case Qt.Key_Down: return "Down"
+            case Qt.Key_Left: return "Left"
+            case Qt.Key_Right: return "Right"
+            case Qt.Key_Home: return "Home"
+            case Qt.Key_End: return "End"
+            case Qt.Key_PageUp: return "PgUp"
+            case Qt.Key_PageDown: return "PgDn"
+            default: break
+            }
+            if (event.key >= Qt.Key_F1 && event.key <= Qt.Key_F12) {
+                return "F" + (event.key - Qt.Key_F1 + 1)
+            }
+            if (event.key >= Qt.Key_A && event.key <= Qt.Key_Z) {
+                return String.fromCharCode(event.key)
+            }
+            if (event.key >= Qt.Key_0 && event.key <= Qt.Key_9) {
+                return String.fromCharCode(event.key)
+            }
+            return ""
+        }
+
+        function comboString() {
+            var parts = []
+            if (modCtrl) parts.push("Ctrl")
+            if (modSuper) parts.push("Super")
+            if (modAlt) parts.push("Alt")
+            if (modShift) parts.push("Shift")
+            var k = keyToken.trim()
+            if (k !== "") parts.push(k)
+            return parts.join("+")
+        }
+
+        function comboPreview() {
+            var parts = []
+            if (modCtrl) parts.push("Ctrl")
+            if (modSuper) parts.push("Super")
+            if (modAlt) parts.push("Alt")
+            if (modShift) parts.push("Shift")
+            var k = keyToken.trim()
+            if (k !== "") parts.push(k.length === 1 ? k.toUpperCase() : k)
+            var prefix = (selectedAppId !== "" && selectedAppId !== "system") ? (selectedAppName + " · ") : ""
+            return prefix + parts.join(" + ")
+        }
+
         onOpened: {
+            scAppCombo.currentIndex = 0
+            selectAppIndex(0)
+            modCtrl = true
+            modSuper = false
+            modAlt = false
+            modShift = false
+            keyToken = ""
+            recording = false
             scNameField.text = ""
+            scKeyField.text = ""
             scCmdField.text = ""
             scNameField.forceActiveFocus()
         }
-        onAccepted: backend.addShortcut(scNameField.text, scCmdField.text)
+        onClosed: recording = false
+        onAccepted: {
+            if (scType === 0) {
+                backend.addHotkeyShortcut(scNameField.text, comboString(), selectedAppId)
+            } else {
+                backend.addShortcut(scNameField.text, scCmdField.text)
+            }
+        }
 
         ColumnLayout {
-            implicitWidth: 360
-            spacing: 12
+            width: parent.width
+            spacing: 10
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            TextField {
-                id: scNameField
-                objectName: "scNameField"
-                Layout.fillWidth: true
-                placeholderText: qsTr("Shortcut name (e.g. work)")
-                onAccepted: scCmdField.forceActiveFocus()
+            // Step 1: Pick App
+            Label {
+                text: qsTr("App")
+                font.pixelSize: 12
+                color: win.mutedColor
             }
 
-            TextField {
-                id: scCmdField
-                objectName: "scCmdField"
+            ComboBox {
+                id: scAppCombo
+                objectName: "scAppCombo"
                 Layout.fillWidth: true
-                placeholderText: qsTr("Command (e.g. omarchy launch terminal)")
-                onAccepted: shortcutDialog.accept()
+                implicitHeight: 40
+                model: backend.installedApps
+                textRole: "name"
+                onActivated: function(index) { shortcutDialog.selectAppIndex(index) }
+            }
+
+            // Step 2: Suggested shortcuts for the selected app (1-click fill)
+            Label {
+                text: qsTr("Suggested shortcuts")
+                font.pixelSize: 12
+                color: win.mutedColor
+            }
+
+            Flow {
+                Layout.fillWidth: true
+                spacing: 6
+
+                Repeater {
+                    model: shortcutDialog.appPresets
+                    delegate: Button {
+                        id: presetBtn
+                        required property var modelData
+                        implicitHeight: 30
+                        leftPadding: 10
+                        rightPadding: 10
+                        focusPolicy: Qt.NoFocus
+                        onClicked: shortcutDialog.applyPreset(modelData)
+                        background: Rectangle {
+                            radius: theme.radius
+                            color: presetBtn.hovered ? win.borderColor : win.surfaceColor
+                            border.width: 1
+                            border.color: scNameField.text === modelData.slug ? theme.accent : win.borderColor
+                        }
+                        contentItem: Row {
+                            spacing: 6
+                            Label {
+                                text: modelData.label
+                                font.pixelSize: 12
+                                font.weight: Font.Medium
+                                color: theme.foreground
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                            Label {
+                                text: modelData.badge
+                                font.pixelSize: 11
+                                color: theme.accent
+                                anchors.verticalCenter: parent.verticalCenter
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Step 3: Name + Type
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                TextField {
+                    id: scNameField
+                    objectName: "scNameField"
+                    Layout.fillWidth: true
+                    implicitHeight: 40
+                    focus: true
+                    placeholderText: qsTr("Voice name (e.g. new_tab, mute_mic)")
+                    onAccepted: {
+                        if (shortcutDialog.scType === 0) scKeyField.forceActiveFocus()
+                        else scCmdField.forceActiveFocus()
+                    }
+                }
+
+                ActionButton {
+                    objectName: "scTypeKeyBtn"
+                    implicitHeight: 40
+                    text: qsTr("Keys")
+                    primary: shortcutDialog.scType === 0
+                    onClicked: {
+                        shortcutDialog.scType = 0
+                        shortcutDialog.recording = false
+                    }
+                }
+
+                ActionButton {
+                    objectName: "scTypeCmdBtn"
+                    implicitHeight: 40
+                    text: qsTr("Command")
+                    primary: shortcutDialog.scType === 1
+                    onClicked: {
+                        shortcutDialog.scType = 1
+                        shortcutDialog.recording = false
+                        scCmdField.forceActiveFocus()
+                    }
+                }
+            }
+
+            // Keyboard Shortcut builder
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: shortcutDialog.scType === 0
+                spacing: 8
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    ActionButton {
+                        objectName: "modCtrlBtn"
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        text: "Ctrl"
+                        primary: shortcutDialog.modCtrl
+                        onClicked: shortcutDialog.modCtrl = !shortcutDialog.modCtrl
+                    }
+                    ActionButton {
+                        objectName: "modSuperBtn"
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        text: "Super"
+                        primary: shortcutDialog.modSuper
+                        onClicked: shortcutDialog.modSuper = !shortcutDialog.modSuper
+                    }
+                    ActionButton {
+                        objectName: "modAltBtn"
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        text: "Alt"
+                        primary: shortcutDialog.modAlt
+                        onClicked: shortcutDialog.modAlt = !shortcutDialog.modAlt
+                    }
+                    ActionButton {
+                        objectName: "modShiftBtn"
+                        Layout.fillWidth: true
+                        implicitHeight: 32
+                        text: "Shift"
+                        primary: shortcutDialog.modShift
+                        onClicked: shortcutDialog.modShift = !shortcutDialog.modShift
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 8
+
+                    TextField {
+                        id: scKeyField
+                        objectName: "scKeyField"
+                        Layout.fillWidth: true
+                        implicitHeight: 40
+                        placeholderText: qsTr("Key (e.g. T, M, Enter, F5)")
+                        onTextChanged: shortcutDialog.keyToken = text.trim()
+                        onAccepted: shortcutDialog.accept()
+                    }
+
+                    ActionButton {
+                        id: recordBtn
+                        objectName: "scRecordBtn"
+                        implicitHeight: 40
+                        text: shortcutDialog.recording ? qsTr("Press keys...") : qsTr("Record")
+                        primary: shortcutDialog.recording
+                        onClicked: {
+                            shortcutDialog.recording = !shortcutDialog.recording
+                            if (shortcutDialog.recording) {
+                                keyCaptureItem.forceActiveFocus()
+                            }
+                        }
+                    }
+                }
+
+                // Invisible focus target for live physical key combo capture
+                Item {
+                    id: keyCaptureItem
+                    width: 0
+                    height: 0
+                    focus: shortcutDialog.recording
+                    Keys.onPressed: function(event) {
+                        if (!shortcutDialog.recording) return
+                        if (event.key === Qt.Key_Control || event.key === Qt.Key_Shift
+                            || event.key === Qt.Key_Alt || event.key === Qt.Key_Meta
+                            || event.key === Qt.Key_Super_L || event.key === Qt.Key_Super_R) {
+                            event.accepted = true
+                            return
+                        }
+                        var keyName = shortcutDialog.keyNameFromEvent(event)
+                        if (keyName !== "") {
+                            shortcutDialog.modCtrl = !!(event.modifiers & Qt.ControlModifier)
+                            shortcutDialog.modSuper = !!(event.modifiers & Qt.MetaModifier)
+                            shortcutDialog.modAlt = !!(event.modifiers & Qt.AltModifier)
+                            shortcutDialog.modShift = !!(event.modifiers & Qt.ShiftModifier)
+                            scKeyField.text = keyName
+                            shortcutDialog.recording = false
+                            event.accepted = true
+                        }
+                    }
+                }
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 36
+                    radius: theme.radius
+                    color: win.surfaceColor
+                    border.width: 1
+                    border.color: win.borderColor
+
+                    Label {
+                        objectName: "scPreviewLabel"
+                        anchors.centerIn: parent
+                        text: shortcutDialog.keyToken !== ""
+                            ? shortcutDialog.comboPreview()
+                            : qsTr("Click a suggested shortcut above, or pick modifiers + key")
+                        font.pixelSize: 13
+                        font.bold: shortcutDialog.keyToken !== ""
+                        color: shortcutDialog.keyToken !== "" ? theme.accent : win.mutedColor
+                    }
+                }
+            }
+
+            // CLI Command builder
+            ColumnLayout {
+                Layout.fillWidth: true
+                visible: shortcutDialog.scType === 1
+                spacing: 8
+
+                TextField {
+                    id: scCmdField
+                    objectName: "scCmdField"
+                    Layout.fillWidth: true
+                    implicitHeight: 40
+                    placeholderText: qsTr("Command (e.g. omarchy launch terminal)")
+                    onAccepted: shortcutDialog.accept()
+                }
             }
         }
     }
@@ -659,7 +1014,10 @@ ApplicationWindow {
         id: nameDialog
         objectName: "nameDialog"
         anchors.centerIn: Overlay.overlay
+        width: Math.min(400, win.width - 48)
         modal: true
+        focus: true
+        padding: 20
         title: qsTr("Machine Name")
         Material.roundedScale: theme.radius
         background: Rectangle {
@@ -676,14 +1034,21 @@ ApplicationWindow {
         }
         onAccepted: backend.setMachineName(machineNameField.text)
 
-        TextField {
-            id: machineNameField
-            objectName: "machineNameField"
-            implicitWidth: 320
-            placeholderText: qsTr("e.g. Main, Hermes, Lenovo")
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            onAccepted: nameDialog.accept()
+
+            TextField {
+                id: machineNameField
+                objectName: "machineNameField"
+                Layout.fillWidth: true
+                implicitHeight: 42
+                focus: true
+                placeholderText: qsTr("e.g. Main, Hermes, Lenovo")
+                onAccepted: nameDialog.accept()
+            }
         }
     }
 
@@ -691,7 +1056,10 @@ ApplicationWindow {
         id: puckIpDialog
         objectName: "puckIpDialog"
         anchors.centerIn: Overlay.overlay
+        width: Math.min(400, win.width - 48)
         modal: true
+        focus: true
+        padding: 20
         title: qsTr("Puck LAN IP")
         Material.roundedScale: theme.radius
         background: Rectangle {
@@ -707,14 +1075,21 @@ ApplicationWindow {
         }
         onAccepted: backend.setPuckIp(puckIpField.text)
 
-        TextField {
-            id: puckIpField
-            objectName: "puckIpField"
-            implicitWidth: 320
-            placeholderText: qsTr("e.g. 192.168.1.134")
+        ColumnLayout {
+            width: parent.width
+            spacing: 8
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-            onAccepted: puckIpDialog.accept()
+
+            TextField {
+                id: puckIpField
+                objectName: "puckIpField"
+                Layout.fillWidth: true
+                implicitHeight: 42
+                focus: true
+                placeholderText: qsTr("e.g. 192.168.1.134")
+                onAccepted: puckIpDialog.accept()
+            }
         }
     }
 
@@ -739,7 +1114,7 @@ ApplicationWindow {
 
             Repeater {
                 model: [
-                    { keys: "Space", action: qsTr("Start or stop the bridge") },
+                    { keys: "Ctrl+Shift+S", action: qsTr("Start or stop the bridge") },
                     { keys: "Ctrl+R", action: qsTr("Restart the bridge service") },
                     { keys: "E", action: qsTr("Rename this machine") },
                     { keys: "U", action: qsTr("Copy bridge URL") },

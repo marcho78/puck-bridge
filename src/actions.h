@@ -90,6 +90,8 @@ public:
     void dispatch(const QString &action, const QString &arg, const DesktopContext &ctx, Callback done);
 
     static QStringList supportedActions();
+    static QStringList buildHotkeyCommand(const QString &combo, QString *displayOut = nullptr);
+    static QString formatShortcutDisplay(const QStringList &argv);
     static QList<DeckTile> defaultDeckTiles();
     static QMap<QString, QList<DeckTile>> defaultDeckContexts();
     static QJsonObject buildDeckJson(const DesktopContext &ctx, const QList<DeckTile> &fallback,
@@ -112,6 +114,7 @@ private:
     void handleReminder(const QString &arg, Callback done);
     void handleClipboard(const QString &arg, Callback done);
     void handleDictate(const QString &arg, Callback done);
+    void handleHotkey(const QString &arg, Callback done);
     void handleScreenshot(const QString &arg, Callback done);
     void handleRecord(const QString &arg, Callback done);
     void handleShortcut(const QString &arg, Callback done);

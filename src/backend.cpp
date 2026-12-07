@@ -14,9 +14,11 @@
 #include <QRandomGenerator>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTcpSocket>
+#include <algorithm>
 
 #include "theme.h"
 
@@ -55,6 +57,7 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
           [this]() { return ActionRunner::buildDeckJson(currentContext(), m_deckDefault, m_deckContexts); },
           this) {
     m_runner.setAppCatalog(&m_appCatalog);
+    connect(&m_appCatalog, &AppCatalog::changed, this, &Backend::installedAppsChanged);
     m_bannerTimer.setSingleShot(true);
     connect(&m_bannerTimer, &QTimer::timeout, this, [this]() {
         m_banner.clear();
@@ -180,7 +183,9 @@ QString Backend::detectLanIp() {
             continue;
         }
         const QString name = iface.name().toLower();
-        if (name.startsWith("docker") || name.startsWith("br-") || name.startsWith("veth") || name.startsWith("virbr")) {
+        if (name.startsWith("docker") || name.startsWith("br-") || name.startsWith("veth") || name.startsWith("virbr")
+            || name.startsWith("tailscale") || name.startsWith("wg") || name.startsWith("tun") || name.startsWith("zt")
+            || !flags.testFlag(QNetworkInterface::CanBroadcast)) {
             continue;
         }
         for (const QNetworkAddressEntry &entry : iface.addressEntries()) {
@@ -220,10 +225,186 @@ QVariantList Backend::shortcuts() const {
     for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
         QVariantMap item;
         item["name"] = it.key();
-        item["command"] = it.value().join(' ');
+        item["command"] = ActionRunner::formatShortcutDisplay(it.value());
+        item["isHotkey"] = (!it.value().isEmpty() && it.value().first() == "wtype")
+            || (it.value().size() >= 3 && it.value().first() == "@app" && it.value()[2] == "wtype");
         list.append(item);
     }
     return list;
+}
+
+QVariantList Backend::installedApps() const {
+    QVariantList out;
+    out.append(QVariantMap{{"id", ""}, {"name", "Active Window (Any App)"}, {"category", "any"}});
+    out.append(QVariantMap{{"id", "system"}, {"name", "System / Omarchy"}, {"category", "system"}});
+
+    auto classify = [](const DesktopApp &app) -> QString {
+        const QString h = (app.stem + " " + app.name + " " + app.wmClass + " " + app.genericName).toLower();
+        if (h.contains("chrom") || h.contains("brave") || h.contains("firefox") || h.contains("zen")
+            || h.contains("vivaldi") || h.contains("helium") || h.contains("browser") || h.contains("epiphany")) {
+            return "browser";
+        }
+        if (h.contains("ghostty") || h.contains("alacritty") || h.contains("kitty") || h.contains("foot")
+            || h.contains("wezterm") || h.contains("konsole") || h.contains("terminal")) {
+            return "terminal";
+        }
+        if (h.contains("vscode") || h.contains("code") || h.contains("cursor") || h.contains("zed")
+            || h.contains("nvim") || h.contains("neovim") || h.contains("helix") || h.contains("sublime")
+            || h.contains("antigravity") || h.contains("windsurf")) {
+            return "editor";
+        }
+        if (h.contains("discord") || h.contains("vesktop") || h.contains("slack") || h.contains("telegram")
+            || h.contains("signal") || h.contains("zoom") || h.contains("teams") || h.contains("meet")) {
+            return "chat";
+        }
+        if (h.contains("spotify") || h.contains("vlc") || h.contains("mpv") || h.contains("music")
+            || h.contains("amberol") || h.contains("rhythmbox")) {
+            return "media";
+        }
+        if (h.contains("obs") || h.contains("obsproject")) {
+            return "obs";
+        }
+        if (h.contains("nautilus") || h.contains("thunar") || h.contains("dolphin") || h.contains("files")
+            || h.contains("yazi")) {
+            return "files";
+        }
+        return "generic";
+    };
+
+    QList<DesktopApp> sorted = m_appCatalog.apps();
+    std::sort(sorted.begin(), sorted.end(), [](const DesktopApp &a, const DesktopApp &b) {
+        return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
+    });
+
+    QSet<QString> seenNames;
+    for (const DesktopApp &app : sorted) {
+        const QString normName = app.name.trimmed();
+        if (normName.isEmpty() || seenNames.contains(normName.toLower())) {
+            continue;
+        }
+        seenNames.insert(normName.toLower());
+        out.append(QVariantMap{
+            {"id", app.stem},
+            {"name", normName},
+            {"category", classify(app)},
+        });
+    }
+    return out;
+}
+
+QVariantList Backend::presetsForApp(const QString &category) const {
+    auto keyPreset = [](const QString &slug, const QString &label, const QString &combo) {
+        QString display;
+        ActionRunner::buildHotkeyCommand(combo, &display);
+        return QVariantMap{
+            {"slug", slug}, {"label", label}, {"combo", combo},
+            {"badge", display.isEmpty() ? combo : display}, {"command", ""}, {"isCommand", false},
+        };
+    };
+    auto cmdPreset = [](const QString &slug, const QString &label, const QString &cmd, const QString &badge) {
+        return QVariantMap{
+            {"slug", slug}, {"label", label}, {"combo", ""},
+            {"badge", badge}, {"command", cmd}, {"isCommand", true},
+        };
+    };
+
+    const QString cat = category.trimmed().toLower();
+    if (cat == "browser") {
+        return {
+            keyPreset("new_tab", "New Tab", "Ctrl+T"),
+            keyPreset("close_tab", "Close Tab", "Ctrl+W"),
+            keyPreset("reopen_tab", "Reopen Tab", "Ctrl+Shift+T"),
+            keyPreset("next_tab", "Next Tab", "Ctrl+Tab"),
+            keyPreset("prev_tab", "Prev Tab", "Ctrl+Shift+Tab"),
+            keyPreset("address_bar", "Address Bar", "Ctrl+L"),
+            keyPreset("reload", "Reload", "Ctrl+R"),
+            keyPreset("go_back", "Back", "Alt+Left"),
+            keyPreset("find_page", "Find", "Ctrl+F"),
+            keyPreset("incognito", "Incognito", "Ctrl+Shift+N"),
+        };
+    }
+    if (cat == "terminal") {
+        return {
+            keyPreset("term_new_tab", "New Tab", "Ctrl+Shift+T"),
+            keyPreset("term_close_tab", "Close Tab", "Ctrl+Shift+W"),
+            keyPreset("term_split", "Split Pane", "Ctrl+Shift+O"),
+            keyPreset("term_clear", "Clear", "Ctrl+L"),
+            keyPreset("term_copy", "Copy", "Ctrl+Shift+C"),
+            keyPreset("term_paste", "Paste", "Ctrl+Shift+V"),
+            keyPreset("term_stop", "Stop Process", "Ctrl+C"),
+            keyPreset("term_zoom_in", "Zoom In", "Ctrl+="),
+        };
+    }
+    if (cat == "editor") {
+        return {
+            keyPreset("cmd_palette", "Command Palette", "Ctrl+Shift+P"),
+            keyPreset("quick_open", "Quick Open", "Ctrl+P"),
+            keyPreset("save_file", "Save", "Ctrl+S"),
+            keyPreset("toggle_term", "Toggle Terminal", "Ctrl+`"),
+            keyPreset("toggle_sidebar", "Toggle Sidebar", "Ctrl+B"),
+            keyPreset("search_files", "Find in Files", "Ctrl+Shift+F"),
+            keyPreset("format_doc", "Format", "Ctrl+Shift+I"),
+            keyPreset("close_editor", "Close Tab", "Ctrl+W"),
+        };
+    }
+    if (cat == "chat") {
+        return {
+            keyPreset("toggle_mute", "Toggle Mute", "Ctrl+Shift+M"),
+            keyPreset("toggle_deafen", "Toggle Deafen", "Ctrl+Shift+D"),
+            keyPreset("quick_switch", "Quick Switcher", "Ctrl+K"),
+            keyPreset("chat_search", "Search", "Ctrl+F"),
+            keyPreset("mark_read", "Mark Read", "Shift+Esc"),
+            keyPreset("next_unread", "Next Unread", "Alt+Shift+Down"),
+        };
+    }
+    if (cat == "media") {
+        return {
+            keyPreset("play_pause", "Play / Pause", "Space"),
+            keyPreset("next_track", "Next Track", "Ctrl+Right"),
+            keyPreset("prev_track", "Previous Track", "Ctrl+Left"),
+            keyPreset("media_search", "Search", "Ctrl+K"),
+            keyPreset("media_vol_up", "Volume Up", "Ctrl+Up"),
+            keyPreset("media_vol_down", "Volume Down", "Ctrl+Down"),
+        };
+    }
+    if (cat == "obs") {
+        return {
+            keyPreset("obs_record", "Start / Stop Rec", "Ctrl+Shift+R"),
+            keyPreset("obs_stream", "Start / Stop Stream", "Ctrl+Shift+S"),
+            keyPreset("obs_pause", "Pause Rec", "Ctrl+Shift+P"),
+            keyPreset("obs_studio", "Studio Mode", "Ctrl+Shift+M"),
+        };
+    }
+    if (cat == "files") {
+        return {
+            keyPreset("new_folder", "New Folder", "Ctrl+Shift+N"),
+            keyPreset("new_window", "New Window", "Ctrl+N"),
+            keyPreset("find_files", "Search", "Ctrl+F"),
+            keyPreset("show_hidden", "Show Hidden", "Ctrl+H"),
+            keyPreset("files_back", "Back", "Alt+Left"),
+            keyPreset("files_path", "Location Bar", "Ctrl+L"),
+        };
+    }
+    if (cat == "system") {
+        return {
+            cmdPreset("dnd", "Toggle DND", "omarchy toggle notification silencing", "Omarchy"),
+            cmdPreset("nightlight", "Toggle Nightlight", "omarchy toggle nightlight", "Omarchy"),
+            cmdPreset("bg_next", "Next Wallpaper", "omarchy theme bg next", "Omarchy"),
+            cmdPreset("terminal", "Launch Terminal", "omarchy launch terminal", "Omarchy"),
+            cmdPreset("browser", "Launch Browser", "omarchy launch browser", "Omarchy"),
+            cmdPreset("screenshot", "Screenshot", "omarchy screenshot", "Omarchy"),
+        };
+    }
+    return {
+        keyPreset("save", "Save", "Ctrl+S"),
+        keyPreset("undo", "Undo", "Ctrl+Z"),
+        keyPreset("find", "Find", "Ctrl+F"),
+        keyPreset("new_item", "New", "Ctrl+N"),
+        keyPreset("close_win", "Close", "Ctrl+W"),
+        keyPreset("copy", "Copy", "Ctrl+C"),
+        keyPreset("paste", "Paste", "Ctrl+V"),
+        keyPreset("fullscreen", "Fullscreen", "F11"),
+    };
 }
 
 void Backend::loadConfig() {
@@ -556,6 +737,30 @@ bool Backend::addShortcut(const QString &name, const QString &commandLine) {
     const QStringList argv = QProcess::splitCommand(commandLine.trimmed());
     if (argv.isEmpty()) {
         return false;
+    }
+    auto map = m_runner.shortcuts();
+    map.insert(key, argv);
+    m_runner.setShortcuts(map);
+    saveConfig();
+    emit shortcutsChanged();
+    setBanner("shortcut_saved");
+    return true;
+}
+
+bool Backend::addHotkeyShortcut(const QString &name, const QString &combo, const QString &targetApp) {
+    const QString key = name.trimmed().toLower();
+    static const QRegularExpression nameRe("^[a-z0-9_-]{1,32}$");
+    if (!nameRe.match(key).hasMatch()) {
+        return false;
+    }
+    QStringList argv = ActionRunner::buildHotkeyCommand(combo);
+    if (argv.isEmpty()) {
+        return false;
+    }
+    const QString cleanApp = targetApp.trimmed();
+    if (!cleanApp.isEmpty() && cleanApp != "system") {
+        argv.prepend(cleanApp);
+        argv.prepend("@app");
     }
     auto map = m_runner.shortcuts();
     map.insert(key, argv);

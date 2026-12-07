@@ -638,22 +638,50 @@ private slots:
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
 
-        // Space stops and restarts the bridge cleanly.
+        // Ctrl+Shift+S stops and restarts the bridge cleanly (bare Space does not accidentally stop it).
         QVERIFY(backend.running());
         QTest::keyClick(window, Qt::Key_Space);
+        QVERIFY(backend.running());
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(!backend.running());
-        QTest::keyClick(window, Qt::Key_Space);
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(backend.running());
 
-        // Switching to Shortcuts pane with '2' and opening New Shortcut with 'N'.
+        // Switching to Shortcuts pane with '2', opening New Shortcut with 'N', verifying hotkey builder & typing.
         QTest::keyClick(window, '2');
         QCOMPARE(window->property("mode").toInt(), 1);
         auto *scDialog = window->findChild<QObject *>("shortcutDialog");
-        QVERIFY(scDialog);
+        auto *scNameField = window->findChild<QObject *>("scNameField");
+        auto *scKeyField = window->findChild<QObject *>("scKeyField");
+        auto *scPreview = window->findChild<QObject *>("scPreviewLabel");
+        QVERIFY(scDialog && scNameField && scKeyField && scPreview);
         QTest::keyClick(window, 'n');
         QTRY_VERIFY(scDialog->property("opened").toBool());
-        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY2(scDialog->property("width").toDouble() >= 400.0,
+                 qPrintable(QString("Dialog width too small: %1").arg(scDialog->property("width").toDouble())));
+        QVERIFY2(scDialog->property("height").toDouble() >= 260.0,
+                 qPrintable(QString("Dialog height too small: %1").arg(scDialog->property("height").toDouble())));
+        QTRY_VERIFY(scNameField->property("activeFocus").toBool());
+        for (const char ch : QByteArray("new_tab")) {
+            QTest::keyClick(window, ch);
+        }
+        QCOMPARE(scNameField->property("text").toString(), QString("new_tab"));
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(scKeyField->property("activeFocus").toBool());
+        QTest::keyClick(window, 't');
+        QCOMPARE(scKeyField->property("text").toString(), QString("t"));
+        QCOMPARE(scPreview->property("text").toString(), QString("Ctrl + T"));
+        QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(!scDialog->property("visible").toBool());
+        QVERIFY(backend.actionRunner()->shortcuts().contains("new_tab"));
+        QCOMPARE(backend.actionRunner()->shortcuts().value("new_tab"),
+                 QStringList({"wtype", "-M", "ctrl", "-k", "t", "-m", "ctrl"}));
+        QVERIFY(!backend.presetsForApp("browser").isEmpty());
+        QVERIFY(backend.addHotkeyShortcut("chrome_tab", "Ctrl+Shift+T", "chromium"));
+        QCOMPARE(backend.actionRunner()->shortcuts().value("chrome_tab"),
+                 QStringList({"@app", "chromium", "wtype", "-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"}));
+        QCOMPARE(ActionRunner::formatShortcutDisplay(backend.actionRunner()->shortcuts().value("chrome_tab")),
+                 QString("chromium · Ctrl + Shift + T"));
 
         // '?' opens and Escape closes the shortcuts overlay.
         auto *help = window->findChild<QObject *>("help");

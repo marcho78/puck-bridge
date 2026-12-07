@@ -51,9 +51,156 @@ QStringList ActionRunner::supportedActions() {
     return {
         "workspace", "window", "apps", "launch", "media", "volume", "mic",
         "lock", "wake", "notify", "reminder", "theme", "toggle",
-        "screenshot", "record", "clipboard", "dictate", "shortcut",
+        "screenshot", "record", "clipboard", "dictate", "hotkey", "shortcut",
         "bridge", "state", "help",
     };
+}
+
+QStringList ActionRunner::buildHotkeyCommand(const QString &combo, QString *displayOut) {
+    const QString trimmed = combo.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+    const QStringList rawParts = trimmed.split('+', Qt::SkipEmptyParts);
+    if (rawParts.isEmpty()) {
+        return {};
+    }
+
+    QStringList mods;
+    QStringList modLabels;
+    QString xkbKey;
+    QString keyLabel;
+
+    auto addMod = [&](const QString &wtypeMod, const QString &label) {
+        if (!mods.contains(wtypeMod)) {
+            mods.append(wtypeMod);
+            modLabels.append(label);
+        }
+    };
+
+    for (const QString &raw : rawParts) {
+        const QString tok = raw.trimmed();
+        const QString low = tok.toLower();
+        if (low == "ctrl" || low == "control") {
+            addMod("ctrl", "Ctrl");
+            continue;
+        }
+        if (low == "super" || low == "meta" || low == "win" || low == "logo" || low == "cmd") {
+            addMod("logo", "Super");
+            continue;
+        }
+        if (low == "alt") {
+            addMod("alt", "Alt");
+            continue;
+        }
+        if (low == "shift") {
+            addMod("shift", "Shift");
+            continue;
+        }
+
+        if (!xkbKey.isEmpty()) {
+            return {};
+        }
+
+        static const QMap<QString, QPair<QString, QString>> specialKeys = {
+            {"enter", {"Return", "Enter"}},       {"return", {"Return", "Enter"}},
+            {"esc", {"Escape", "Esc"}},           {"escape", {"Escape", "Esc"}},
+            {"tab", {"Tab", "Tab"}},              {"space", {"space", "Space"}},
+            {"backspace", {"BackSpace", "Backspace"}}, {"bksp", {"BackSpace", "Backspace"}},
+            {"del", {"Delete", "Delete"}},        {"delete", {"Delete", "Delete"}},
+            {"up", {"Up", "Up"}},                 {"down", {"Down", "Down"}},
+            {"left", {"Left", "Left"}},           {"right", {"Right", "Right"}},
+            {"home", {"Home", "Home"}},           {"end", {"End", "End"}},
+            {"pageup", {"Page_Up", "PgUp"}},      {"page_up", {"Page_Up", "PgUp"}}, {"pgup", {"Page_Up", "PgUp"}},
+            {"pagedown", {"Page_Down", "PgDn"}},  {"page_down", {"Page_Down", "PgDn"}}, {"pgdn", {"Page_Down", "PgDn"}},
+            {"-", {"minus", "-"}},                {"minus", {"minus", "-"}},
+            {"=", {"equal", "="}},                {"equal", {"equal", "="}},
+            {"[", {"bracketleft", "["}},          {"]", {"bracketright", "]"}},
+            {";", {"semicolon", ";"}},            {"'", {"apostrophe", "'"}},
+            {",", {"comma", ","}},                {".", {"period", "."}},
+            {"/", {"slash", "/"}},                {"\\", {"backslash", "\\"}},
+            {"`", {"grave", "`"}},
+        };
+
+        if (specialKeys.contains(low)) {
+            xkbKey = specialKeys.value(low).first;
+            keyLabel = specialKeys.value(low).second;
+        } else if (low.startsWith('f') && low.size() >= 2 && low.size() <= 3) {
+            bool okNum = false;
+            const int fnum = low.mid(1).toInt(&okNum);
+            if (!okNum || fnum < 1 || fnum > 12) {
+                return {};
+            }
+            xkbKey = QString("F%1").arg(fnum);
+            keyLabel = xkbKey;
+        } else if (tok.size() == 1 && tok[0].isLetterOrNumber() && tok[0].unicode() < 128) {
+            xkbKey = low;
+            keyLabel = tok.toUpper();
+        } else {
+            return {};
+        }
+    }
+
+    if (xkbKey.isEmpty()) {
+        return {};
+    }
+
+    QStringList argv{"wtype"};
+    for (const QString &m : mods) {
+        argv << "-M" << m;
+    }
+    argv << "-k" << xkbKey;
+    for (qsizetype i = mods.size() - 1; i >= 0; --i) {
+        argv << "-m" << mods[i];
+    }
+
+    if (displayOut) {
+        QStringList labels = modLabels;
+        labels.append(keyLabel);
+        *displayOut = labels.join(" + ");
+    }
+    return argv;
+}
+
+QString ActionRunner::formatShortcutDisplay(const QStringList &argv) {
+    QString prefix;
+    QStringList rest = argv;
+    if (rest.size() >= 3 && rest[0] == "@app") {
+        prefix = rest[1] + " · ";
+        rest = rest.mid(2);
+    }
+    if (rest.size() >= 3 && rest[0] == "wtype") {
+        QStringList labels;
+        QString key;
+        for (qsizetype i = 1; i + 1 < rest.size(); ++i) {
+            if (rest[i] == "-M") {
+                const QString m = rest[++i].toLower();
+                if (m == "ctrl") labels << "Ctrl";
+                else if (m == "logo" || m == "win") labels << "Super";
+                else if (m == "alt") labels << "Alt";
+                else if (m == "shift") labels << "Shift";
+                else labels << m;
+            } else if (rest[i] == "-k") {
+                const QString k = rest[++i];
+                if (k == "Return") key = "Enter";
+                else if (k == "Escape") key = "Esc";
+                else if (k == "space") key = "Space";
+                else if (k == "BackSpace") key = "Backspace";
+                else if (k == "Page_Up") key = "PgUp";
+                else if (k == "Page_Down") key = "PgDn";
+                else if (k == "grave") key = "`";
+                else if (k == "equal") key = "=";
+                else if (k == "minus") key = "-";
+                else if (k.size() == 1) key = k.toUpper();
+                else key = k;
+            }
+        }
+        if (!key.isEmpty()) {
+            labels << key;
+            return prefix + labels.join(" + ");
+        }
+    }
+    return prefix + rest.join(' ');
 }
 
 QList<DeckTile> ActionRunner::defaultDeckTiles() {
@@ -237,6 +384,8 @@ void ActionRunner::dispatch(const QString &action, const QString &arg, const Des
         handleClipboard(cleanArg, std::move(done));
     } else if (act == "dictate" || act == "type") {
         handleDictate(cleanArg, std::move(done));
+    } else if (act == "hotkey" || act == "keys" || act == "key") {
+        handleHotkey(cleanArg, std::move(done));
     } else if (act == "shortcut" || act == "command" || act == "macro") {
         handleShortcut(cleanArg, std::move(done));
     } else if (act == "bridge" || act == "daemon" || act == "service") {
@@ -968,6 +1117,26 @@ void ActionRunner::handleDictate(const QString &arg, Callback done) {
                });
 }
 
+void ActionRunner::handleHotkey(const QString &arg, Callback done) {
+    QString display;
+    const QStringList argv = buildHotkeyCommand(arg, &display);
+    if (argv.isEmpty()) {
+        finish(makeErr("hotkey", "Provide a key combo like Ctrl+T, Ctrl+Shift+M, Super+Return, or F5"),
+               std::move(done));
+        return;
+    }
+    if (QStandardPaths::findExecutable("wtype").isEmpty() && !m_commandHook) {
+        finish(makeErr("hotkey", "wtype is not installed"), std::move(done));
+        return;
+    }
+    runCommand(argv, {}, false, 3000,
+               [this, display, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
+                   finish(rc == 0 ? makeOk("hotkey", QString("Pressed %1").arg(display))
+                                  : makeErr("hotkey", err.isEmpty() ? "wtype failed" : err),
+                          std::move(done));
+               });
+}
+
 void ActionRunner::handleScreenshot(const QString &arg, Callback done) {
     const QString dest = arg.toLower() == "copy" ? QString("copy") : QString("save");
     runCommand({"omarchy", "capture", "screenshot", "fullscreen", dest}, {}, false, 6000,
@@ -1021,7 +1190,30 @@ void ActionRunner::handleShortcut(const QString &arg, Callback done) {
         finish(makeErr("shortcut", QString("Unknown shortcut '%1'. Available: %2").arg(name, avail)), std::move(done));
         return;
     }
-    runCommand(m_shortcuts.value(name), {}, true, 3000,
+    const QStringList argv = m_shortcuts.value(name);
+    if (argv.size() >= 3 && argv[0] == "@app") {
+        const QString targetApp = argv[1];
+        const QStringList keyArgv = argv.mid(2);
+        auto cb = std::make_shared<Callback>(std::move(done));
+        handleLaunch(targetApp, [this, name, targetApp, keyArgv, cb](const ActionResult &launchRes) {
+            if (!launchRes.ok) {
+                finish(makeErr("shortcut", launchRes.message), std::move(*cb));
+                return;
+            }
+            const int delayMs = m_commandHook ? 0 : 180;
+            QTimer::singleShot(delayMs, this, [this, name, targetApp, keyArgv, cb]() {
+                runCommand(keyArgv, {}, false, 3000,
+                           [this, name, targetApp, cb](int rc, const QString &, const QString &err) {
+                               finish(rc == 0 ? makeOk("shortcut", QString("Ran '%1' on %2").arg(name, targetApp))
+                                              : makeErr("shortcut", err.isEmpty() ? "Shortcut command failed" : err),
+                                      std::move(*cb));
+                           });
+            });
+        });
+        return;
+    }
+    const bool detached = (argv.value(0) != "wtype");
+    runCommand(argv, {}, detached, 3000,
                [this, name, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
                    finish(rc == 0 ? makeOk("shortcut", QString("Ran shortcut '%1'").arg(name))
                                   : makeErr("shortcut", err),
