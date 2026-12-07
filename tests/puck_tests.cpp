@@ -682,6 +682,11 @@ private slots:
                  QStringList({"@app", "chromium", "wtype", "-M", "ctrl", "-M", "shift", "-k", "t", "-m", "shift", "-m", "ctrl"}));
         QCOMPARE(ActionRunner::formatShortcutDisplay(backend.actionRunner()->shortcuts().value("chrome_tab")),
                  QString("chromium · Ctrl + Shift + T"));
+        QVERIFY(backend.shortcutApps().contains("Chromium"));
+        const QVariantList chromeGroups = backend.shortcutGroups("Chromium");
+        QCOMPARE(chromeGroups.size(), 1);
+        QCOMPARE(chromeGroups.first().toMap().value("app").toString(), QString("Chromium"));
+        QCOMPARE(chromeGroups.first().toMap().value("count").toInt(), 1);
 
         // '?' opens and Escape closes the shortcuts overlay.
         auto *help = window->findChild<QObject *>("help");

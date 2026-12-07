@@ -1181,11 +1181,41 @@ void ActionRunner::handleRecord(const QString &arg, Callback done) {
 }
 
 void ActionRunner::handleShortcut(const QString &arg, Callback done) {
-    const QString name = arg.toLower();
-    if (name.isEmpty() || name == "list") {
-        finish(makeOk("shortcut", QString("%1 shortcut(s)").arg(m_shortcuts.size()),
-                      QJsonArray::fromStringList(m_shortcuts.keys())),
-               std::move(done));
+    const QString trimmed = arg.trimmed();
+    const QString name = trimmed.toLower();
+    if (name.isEmpty() || name == "list" || name.startsWith("list ")) {
+        const QString filter = name.startsWith("list ") ? name.mid(5).trimmed() : QString();
+        QJsonArray arr;
+        for (auto it = m_shortcuts.constBegin(); it != m_shortcuts.constEnd(); ++it) {
+            const QStringList &argv = it.value();
+            QString appName = "System / Omarchy";
+            if (argv.size() >= 3 && argv[0] == "@app") {
+                appName = argv[1];
+                if (m_appCatalog) {
+                    if (auto found = m_appCatalog->findBestMatch(argv[1])) {
+                        appName = found->name;
+                    }
+                }
+            } else if (argv.value(0) == "wtype") {
+                appName = "Active Window";
+            } else {
+                for (auto sit = m_skills.constBegin(); sit != m_skills.constEnd(); ++sit) {
+                    if (sit.value().isCommandAllowed(argv)) {
+                        appName = sit.value().app.isEmpty() ? sit.value().name : sit.value().app;
+                        break;
+                    }
+                }
+            }
+            if (!filter.isEmpty() && !appName.toLower().contains(filter) && !it.key().contains(filter)) {
+                continue;
+            }
+            arr.append(QJsonObject{
+                {"name", it.key()},
+                {"app", appName},
+                {"command", formatShortcutDisplay(argv)},
+            });
+        }
+        finish(makeOk("shortcut", QString("%1 shortcut(s)").arg(arr.size()), arr), std::move(done));
         return;
     }
     if (!m_shortcuts.contains(name) || m_shortcuts.value(name).isEmpty()) {

@@ -21,6 +21,7 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // 0 = Activity feed, 1 = Shortcuts
     property int mode: 0
+    property string shortcutAppFilter: ""
     readonly property bool typing: shortcutDialog.opened || skillDialog.opened || puckIpDialog.opened || nameDialog.opened
     readonly property color surfaceColor: theme.colors.lighter_background || theme.background
     readonly property color borderColor: theme.colors.selection || (theme.light ? "#cbd5e1" : "#2e3440")
@@ -637,6 +638,38 @@ ApplicationWindow {
                                 }
                             }
 
+                            // Filter shortcuts by Application name
+                            Flow {
+                                Layout.fillWidth: true
+                                visible: backend.shortcutApps.length > 0
+                                spacing: 6
+
+                                ActionButton {
+                                    objectName: "scFilterAllBtn"
+                                    text: qsTr("All Apps")
+                                    implicitHeight: 28
+                                    leftPadding: 10
+                                    rightPadding: 10
+                                    primary: win.shortcutAppFilter === ""
+                                    subtle: win.shortcutAppFilter !== ""
+                                    onClicked: win.shortcutAppFilter = ""
+                                }
+
+                                Repeater {
+                                    model: backend.shortcutApps
+                                    delegate: ActionButton {
+                                        required property string modelData
+                                        text: modelData
+                                        implicitHeight: 28
+                                        leftPadding: 10
+                                        rightPadding: 10
+                                        primary: win.shortcutAppFilter === modelData
+                                        subtle: win.shortcutAppFilter !== modelData
+                                        onClicked: win.shortcutAppFilter = (win.shortcutAppFilter === modelData ? "" : modelData)
+                                    }
+                                }
+                            }
+
                             Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
@@ -646,55 +679,136 @@ ApplicationWindow {
                                     objectName: "shortcutsList"
                                     anchors.fill: parent
                                     clip: true
-                                    spacing: 8
-                                    model: backend.shortcuts
+                                    spacing: 12
+                                    model: {
+                                        var _deps = backend.shortcuts
+                                        var _sdeps = backend.attachedSkills
+                                        return backend.shortcutGroups(win.shortcutAppFilter)
+                                    }
                                     delegate: Rectangle {
                                         required property var modelData
                                         width: ListView.view.width
-                                        height: scRow.implicitHeight + 20
+                                        height: grpCol.implicitHeight + 20
                                         radius: theme.radius
                                         color: win.surfaceColor
                                         border.width: 1
                                         border.color: win.borderColor
 
-                                        RowLayout {
-                                            id: scRow
+                                        ColumnLayout {
+                                            id: grpCol
                                             anchors.fill: parent
                                             anchors.margins: 12
-                                            spacing: 10
+                                            spacing: 8
 
-                                            ColumnLayout {
+                                            RowLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 2
+                                                spacing: 8
 
                                                 Label {
                                                     Layout.fillWidth: true
-                                                    text: modelData.name
+                                                    text: modelData.app
                                                     font.bold: true
-                                                    font.pixelSize: 14
+                                                    font.pixelSize: 13
+                                                    color: theme.accent
                                                     elide: Text.ElideRight
                                                 }
 
                                                 Label {
-                                                    Layout.fillWidth: true
-                                                    text: modelData.command
-                                                    font.pixelSize: 12
+                                                    text: qsTr("%1 shortcuts").arg(modelData.count)
+                                                    font.pixelSize: 11
                                                     color: win.mutedColor
-                                                    elide: Text.ElideRight
+                                                }
+
+                                                ActionButton {
+                                                    visible: modelData.skillFound && !modelData.skillAttached
+                                                    text: qsTr("+ Skill (%1)").arg(modelData.skillCommands)
+                                                    primary: true
+                                                    implicitHeight: 26
+                                                    leftPadding: 8
+                                                    rightPadding: 8
+                                                    onClicked: backend.attachSkill(modelData.skillPath, modelData.app)
+                                                }
+
+                                                Label {
+                                                    visible: modelData.skillAttached
+                                                    text: qsTr("Skill: %1").arg(modelData.skillName)
+                                                    font.pixelSize: 11
+                                                    font.bold: true
+                                                    color: theme.accent
+                                                }
+
+                                                ActionButton {
+                                                    visible: !modelData.skillFound && !modelData.skillAttached
+                                                    text: qsTr("No skill")
+                                                    subtle: true
+                                                    implicitHeight: 26
+                                                    leftPadding: 8
+                                                    rightPadding: 8
+                                                    onClicked: skillDialog.open()
+                                                }
+
+                                                ActionButton {
+                                                    text: qsTr("+ Add")
+                                                    subtle: true
+                                                    implicitHeight: 26
+                                                    leftPadding: 8
+                                                    rightPadding: 8
+                                                    onClicked: shortcutDialog.openForApp(modelData.app)
                                                 }
                                             }
 
-                                            ActionButton {
-                                                text: qsTr("Run")
-                                                implicitHeight: 32
-                                                onClicked: backend.runAction("shortcut", modelData.name)
-                                            }
+                                            Repeater {
+                                                model: modelData.items
+                                                delegate: Rectangle {
+                                                    required property var modelData
+                                                    Layout.fillWidth: true
+                                                    implicitHeight: scRow.implicitHeight + 16
+                                                    radius: theme.radius
+                                                    color: theme.background
+                                                    border.width: 1
+                                                    border.color: win.borderColor
 
-                                            ActionButton {
-                                                text: qsTr("Remove")
-                                                subtle: true
-                                                implicitHeight: 32
-                                                onClicked: backend.removeShortcut(modelData.name)
+                                                    RowLayout {
+                                                        id: scRow
+                                                        anchors.fill: parent
+                                                        anchors.margins: 10
+                                                        spacing: 10
+
+                                                        ColumnLayout {
+                                                            Layout.fillWidth: true
+                                                            spacing: 2
+
+                                                            Label {
+                                                                Layout.fillWidth: true
+                                                                text: modelData.name
+                                                                font.bold: true
+                                                                font.pixelSize: 14
+                                                                elide: Text.ElideRight
+                                                            }
+
+                                                            Label {
+                                                                Layout.fillWidth: true
+                                                                text: modelData.shortCommand
+                                                                font.pixelSize: 12
+                                                                color: win.mutedColor
+                                                                elide: Text.ElideRight
+                                                            }
+                                                        }
+
+                                                        ActionButton {
+                                                            text: qsTr("Run")
+                                                            implicitHeight: 30
+                                                            onClicked: backend.runAction("shortcut", modelData.name)
+                                                        }
+
+                                                        ActionButton {
+                                                            text: qsTr("Remove")
+                                                            subtle: true
+                                                            implicitHeight: 30
+                                                            onClicked: backend.removeShortcut(modelData.name)
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                     }
@@ -842,9 +956,29 @@ ApplicationWindow {
             return prefix + parts.join(" + ")
         }
 
+        property string preselectAppName: ""
+
+        function openForApp(appName) {
+            preselectAppName = appName || ""
+            open()
+        }
+
         onOpened: {
-            scAppCombo.currentIndex = 0
-            selectAppIndex(0)
+            var targetIdx = 0
+            if (preselectAppName !== "") {
+                var apps = backend.installedApps
+                var needle = preselectAppName.toLowerCase()
+                for (var i = 0; i < apps.length; ++i) {
+                    var nm = (apps[i].name || "").toLowerCase()
+                    if (nm === needle || nm === needle + " (skill)" || nm.indexOf(needle) === 0) {
+                        targetIdx = i
+                        break
+                    }
+                }
+                preselectAppName = ""
+            }
+            scAppCombo.currentIndex = targetIdx
+            selectAppIndex(targetIdx)
             modCtrl = true
             modSuper = false
             modAlt = false
@@ -935,11 +1069,37 @@ ApplicationWindow {
                             if (!shortcutDialog.matchedSkill.attached) {
                                 if (backend.attachSkill(shortcutDialog.matchedSkill.path, shortcutDialog.matchedSkill.app)) {
                                     shortcutDialog.matchedSkill = backend.findSkillForApp(
-                                        shortcutDialog.selectedAppId, shortcutDialog.selectedAppName)
+                                        shortcutDialog.selectedAppId, shortcutDialog.selectedAppName.replace(" (Skill)", ""))
                                 }
                             }
                         }
                     }
+                }
+            }
+
+            // Clear status row when selected app has no auto-detected SKILL.md
+            RowLayout {
+                Layout.fillWidth: true
+                visible: shortcutDialog.selectedAppId !== ""
+                         && shortcutDialog.selectedAppId !== "system"
+                         && !(shortcutDialog.matchedSkill && shortcutDialog.matchedSkill.found)
+                spacing: 8
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("No SKILL.md detected for %1").arg(shortcutDialog.selectedAppName)
+                    font.pixelSize: 12
+                    color: win.mutedColor
+                    elide: Text.ElideRight
+                }
+
+                ActionButton {
+                    text: qsTr("Attach custom...")
+                    subtle: true
+                    implicitHeight: 26
+                    leftPadding: 8
+                    rightPadding: 8
+                    onClicked: skillDialog.open()
                 }
             }
 

@@ -223,18 +223,110 @@ bool Backend::serviceInstalled() const {
     return QFile::exists(unit);
 }
 
+QString Backend::resolveShortcutApp(const QStringList &argv) const {
+    if (argv.isEmpty()) {
+        return "Custom";
+    }
+    if (argv.size() >= 3 && argv[0] == "@app") {
+        const QString stem = argv[1];
+        if (auto found = m_appCatalog.findBestMatch(stem)) {
+            return found->name;
+        }
+        return stem.isEmpty() ? QString("Active Window") : stem.left(1).toUpper() + stem.mid(1);
+    }
+    if (argv[0] == "wtype") {
+        return "Active Window";
+    }
+    const auto attached = m_runner.skills();
+    for (auto it = attached.constBegin(); it != attached.constEnd(); ++it) {
+        if (it.value().isCommandAllowed(argv)) {
+            return it.value().app.isEmpty() ? it.value().name : it.value().app;
+        }
+    }
+    for (const SkillProfile &sp : m_availableSkills) {
+        if (sp.isCommandAllowed(argv)) {
+            return sp.app.isEmpty() ? sp.name : sp.app;
+        }
+    }
+    if (argv[0] == "omarchy") {
+        return "System / Omarchy";
+    }
+    if (auto found = m_appCatalog.findBestMatch(argv[0])) {
+        return found->name;
+    }
+    return "Custom";
+}
+
 QVariantList Backend::shortcuts() const {
     QVariantList list;
     const auto map = m_runner.shortcuts();
     for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+        const QString appName = resolveShortcutApp(it.value());
+        QStringList cleanArgv = it.value();
+        if (cleanArgv.size() >= 3 && cleanArgv[0] == "@app") {
+            cleanArgv = cleanArgv.mid(2);
+        }
         QVariantMap item;
         item["name"] = it.key();
+        item["app"] = appName;
         item["command"] = ActionRunner::formatShortcutDisplay(it.value());
+        item["shortCommand"] = ActionRunner::formatShortcutDisplay(cleanArgv);
         item["isHotkey"] = (!it.value().isEmpty() && it.value().first() == "wtype")
             || (it.value().size() >= 3 && it.value().first() == "@app" && it.value()[2] == "wtype");
         list.append(item);
     }
+    std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
+        const auto ma = a.toMap();
+        const auto mb = b.toMap();
+        const int cmp = ma.value("app").toString().compare(mb.value("app").toString(), Qt::CaseInsensitive);
+        if (cmp != 0) return cmp < 0;
+        return ma.value("name").toString().compare(mb.value("name").toString(), Qt::CaseInsensitive) < 0;
+    });
     return list;
+}
+
+QStringList Backend::shortcutApps() const {
+    QSet<QString> apps;
+    for (const QVariant &v : shortcuts()) {
+        apps.insert(v.toMap().value("app").toString());
+    }
+    QStringList sorted = apps.values();
+    std::sort(sorted.begin(), sorted.end(), [](const QString &a, const QString &b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    return sorted;
+}
+
+QVariantList Backend::shortcutGroups(const QString &appFilter) const {
+    const QString filt = appFilter.trimmed();
+    QMap<QString, QVariantList> grouped;
+    for (const QVariant &v : shortcuts()) {
+        const QVariantMap item = v.toMap();
+        const QString app = item.value("app").toString();
+        if (!filt.isEmpty() && app.compare(filt, Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        grouped[app].append(item);
+    }
+    QStringList keys = grouped.keys();
+    std::sort(keys.begin(), keys.end(), [](const QString &a, const QString &b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+    QVariantList out;
+    for (const QString &app : keys) {
+        const QVariantMap sk = findSkillForApp(app, app);
+        out.append(QVariantMap{
+            {"app", app},
+            {"count", static_cast<int>(grouped[app].size())},
+            {"items", grouped[app]},
+            {"skillFound", sk.value("found").toBool()},
+            {"skillAttached", sk.value("attached").toBool()},
+            {"skillName", sk.value("name").toString()},
+            {"skillPath", sk.value("path").toString()},
+            {"skillCommands", sk.value("commandCount").toInt()},
+        });
+    }
+    return out;
 }
 
 QVariantList Backend::installedApps() const {
@@ -963,6 +1055,41 @@ QVariantMap Backend::findSkillForApp(const QString &appId, const QString &appNam
         for (const QString &n : needles) {
             if (n.size() >= 3 && hay.contains(n)) {
                 return toMap(sp);
+            }
+        }
+    }
+
+    // Also probe standard per-app install locations for a bundled SKILL.md (e.g. /usr/share/<app>/SKILL.md
+    // or next to the installed binary for CLI/mise tools).
+    const QString home = QDir::homePath();
+    QSet<QString> stems;
+    for (const QString &n : needles) {
+        QString s = n;
+        s.replace(' ', '-');
+        s.remove(QRegularExpression("[^a-z0-9._-]"));
+        if (s.size() >= 2) stems.insert(s);
+    }
+    for (const QString &stem : stems) {
+        QStringList candidates{
+            home + "/.local/share/" + stem + "/SKILL.md",
+            home + "/.local/share/" + stem + "/skills/" + stem + "/SKILL.md",
+            home + "/.config/" + stem + "/SKILL.md",
+            home + "/.config/" + stem + "/skills/" + stem + "/SKILL.md",
+            "/usr/share/" + stem + "/SKILL.md",
+            "/usr/share/" + stem + "/skills/" + stem + "/SKILL.md",
+        };
+        const QString exe = QStandardPaths::findExecutable(stem);
+        if (!exe.isEmpty()) {
+            const QDir exeDir = QFileInfo(exe).dir();
+            candidates << exeDir.filePath("SKILL.md")
+                       << exeDir.filePath("../SKILL.md")
+                       << exeDir.filePath("../share/" + stem + "/SKILL.md");
+        }
+        for (const QString &cand : candidates) {
+            if (QFileInfo::exists(cand)) {
+                if (auto parsed = SkillCatalog::parseFile(cand, appName.trimmed())) {
+                    return toMap(*parsed);
+                }
             }
         }
     }

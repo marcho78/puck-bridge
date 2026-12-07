@@ -33,6 +33,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool notifyOnAction READ notifyOnAction WRITE setNotifyOnAction NOTIFY configChanged)
     Q_PROPERTY(QVariantList activity READ activity NOTIFY activityChanged)
     Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
+    Q_PROPERTY(QStringList shortcutApps READ shortcutApps NOTIFY shortcutsChanged)
     Q_PROPERTY(QVariantList attachedSkills READ attachedSkills NOTIFY skillsChanged)
     Q_PROPERTY(QVariantList availableSkills READ availableSkills NOTIFY skillsChanged)
     Q_PROPERTY(QVariantList installedApps READ installedApps NOTIFY installedAppsChanged)
@@ -62,6 +63,7 @@ public:
     bool notifyOnAction() const { return m_runner.notifyOnAction(); }
     QVariantList activity() const { return m_activity; }
     QVariantList shortcuts() const;
+    QStringList shortcutApps() const;
     QVariantList attachedSkills() const;
     QVariantList availableSkills() const;
     QVariantList installedApps() const;
@@ -90,6 +92,7 @@ public:
     Q_INVOKABLE bool detachSkill(const QString &name);
     Q_INVOKABLE void refreshAvailableSkills();
     Q_INVOKABLE QVariantMap findSkillForApp(const QString &appId, const QString &appName) const;
+    Q_INVOKABLE QVariantList shortcutGroups(const QString &appFilter = {}) const;
     Q_INVOKABLE QVariantList presetsForApp(const QString &category, const QString &skillName = {}) const;
     Q_INVOKABLE bool removeShortcut(const QString &name);
     Q_INVOKABLE void clearActivity();
@@ -117,6 +120,7 @@ private:
     static QString defaultConfigPath();
     static QString defaultHyprlandEventsPath();
 
+    QString resolveShortcutApp(const QStringList &argv) const;
     void loadConfig();
     bool saveConfig();
     void watchConfigFile();
