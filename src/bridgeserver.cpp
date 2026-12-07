@@ -49,10 +49,14 @@ BridgeServer::BridgeServer(ActionRunner *runner, ContextProvider contextProvider
     connect(&m_beaconTimer, &QTimer::timeout, this, &BridgeServer::sendBeaconNow);
 }
 
+QString BridgeServer::machineName() const {
+    return m_machineName.isEmpty() ? QSysInfo::machineHostName() : m_machineName;
+}
+
 QByteArray BridgeServer::buildBeaconPayload() const {
     QJsonObject obj;
     obj["service"] = "puck";
-    obj["hostname"] = QSysInfo::machineHostName();
+    obj["hostname"] = machineName();
     obj["port"] = static_cast<int>(m_server.serverPort());
     obj["version"] = "0.1.0";
     return QJsonDocument(obj).toJson(QJsonDocument::Compact);
@@ -272,7 +276,7 @@ void BridgeServer::processHttpRequest(QTcpSocket *socket, const QByteArray &raw)
 
     if (method == "GET" && (path == "/health" || path == "/v1/health")) {
         sendJson(socket, 200,
-                 {{"ok", true}, {"service", "puck"}, {"version", "0.1.0"}, {"hostname", QSysInfo::machineHostName()}});
+                 {{"ok", true}, {"service", "puck"}, {"version", "0.1.0"}, {"hostname", machineName()}});
         return;
     }
 
@@ -301,7 +305,7 @@ void BridgeServer::processHttpRequest(QTcpSocket *socket, const QByteArray &raw)
         themeObj["name"] = ctx.themeName;
         themeObj["colors"] = ctx.themeColors;
         sendJson(socket, 200,
-                 {{"ok", true}, {"hostname", QSysInfo::machineHostName()}, {"window", winObj}, {"theme", themeObj}});
+                 {{"ok", true}, {"hostname", machineName()}, {"window", winObj}, {"theme", themeObj}});
         return;
     }
 

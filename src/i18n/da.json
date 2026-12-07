@@ -19,9 +19,10 @@
   "Error": "Fejl",
   "IP": "IP",
   "Listening on port %1": "Lytter på port %1",
+  "Machine Name": "Maskinnavn",
+  "Machine name saved": "Maskinnavn gemt",
   "New Shortcut": "Ny genvej",
   "OK": "OK",
-  "Pairing": "Parring",
   "Press ? for shortcuts": "Tryk på ? for genveje",
   "Press N to add a shortcut": "Tryk på N for at tilføje en genvej",
   "Puck Console": "Puck Console",
@@ -29,6 +30,8 @@
   "Quit": "Afslut",
   "Ready for Puck OS": "Klar til Puck OS",
   "Remove": "Fjern",
+  "Rename": "Omdøb",
+  "Rename this machine": "Omdøb denne maskine",
   "Restart": "Genstart",
   "Restart the bridge service": "Genstart brotjenesten",
   "Rotate": "Rotér",
@@ -47,5 +50,6 @@
   "UFW rule copied": "UFW-regel kopieret",
   "Workspace %1": "Arbejdsområde %1",
   "Workspace %1 · %2": "Arbejdsområde %1 · %2",
-  "e.g. 192.168.1.134": "f.eks. 192.168.1.134"
+  "e.g. 192.168.1.134": "f.eks. 192.168.1.134",
+  "e.g. Main, Hermes, Lenovo": "f.eks. Main, Hermes, Lenovo"
 }

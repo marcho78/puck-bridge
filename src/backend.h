@@ -21,6 +21,7 @@ class Backend : public QObject {
     Q_PROPERTY(bool serviceInstalled READ serviceInstalled NOTIFY runningChanged)
     Q_PROPERTY(int port READ port NOTIFY configChanged)
     Q_PROPERTY(QString lanIp READ lanIp NOTIFY configChanged)
+    Q_PROPERTY(QString machineName READ machineName NOTIFY configChanged)
     Q_PROPERTY(QString bridgeUrl READ bridgeUrl NOTIFY configChanged)
     Q_PROPERTY(QString maskedSecret READ maskedSecret NOTIFY configChanged)
     Q_PROPERTY(QString statusError READ statusError NOTIFY statusErrorChanged)
@@ -45,6 +46,7 @@ public:
     bool serviceInstalled() const;
     int port() const { return m_server.isListening() ? static_cast<int>(m_server.serverPort()) : m_port; }
     QString lanIp() const { return m_lanIp; }
+    QString machineName() const;
     QString bridgeUrl() const;
     QString maskedSecret() const;
     QString secret() const { return m_secret; }
@@ -80,6 +82,7 @@ public:
     Q_INVOKABLE bool removeShortcut(const QString &name);
     Q_INVOKABLE void clearActivity();
     Q_INVOKABLE void setPuckIp(const QString &ip);
+    Q_INVOKABLE void setMachineName(const QString &name);
     Q_INVOKABLE void openPuckConsole();
     Q_INVOKABLE void openPuckMirror();
 
@@ -119,6 +122,7 @@ private:
     int m_bindPort = -1;
     QString m_secret;
     QString m_lanIp;
+    QString m_machineName;
     QString m_puckIp;
     QStringList m_allowedCidrs;
     QString m_statusError;

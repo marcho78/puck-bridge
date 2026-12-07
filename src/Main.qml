@@ -21,7 +21,7 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // 0 = Activity feed, 1 = Shortcuts
     property int mode: 0
-    readonly property bool typing: shortcutDialog.opened || puckIpDialog.opened
+    readonly property bool typing: shortcutDialog.opened || puckIpDialog.opened || nameDialog.opened
     readonly property color surfaceColor: theme.colors.lighter_background || theme.background
     readonly property color borderColor: theme.colors.selection || (theme.light ? "#cbd5e1" : "#2e3440")
     readonly property color mutedColor: theme.colors.muted || theme.colors.dark_foreground || theme.foreground
@@ -64,6 +64,7 @@ ApplicationWindow {
         if (code === "firewall_copied") return qsTr("UFW rule copied")
         if (code === "shortcut_saved") return qsTr("Shortcut saved")
         if (code === "bridge_restarted") return qsTr("Bridge restarted")
+        if (code === "name_saved") return qsTr("Machine name saved")
         return ""
     }
 
@@ -71,6 +72,7 @@ ApplicationWindow {
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.toggleServer() }
     Shortcut { sequence: "Ctrl+R"; enabled: !win.typing; onActivated: backend.restartBridge() }
+    Shortcut { sequence: "E"; enabled: !win.typing; onActivated: nameDialog.open() }
     Shortcut { sequence: "U"; enabled: !win.typing; onActivated: backend.copyUrl() }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: backend.copySecret() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.rotateSecret() }
@@ -199,12 +201,25 @@ ApplicationWindow {
                             anchors.margins: 12
                             spacing: 10
 
-                            Label {
+                            RowLayout {
                                 Layout.fillWidth: true
-                                text: qsTr("Pairing")
-                                font.pixelSize: 12
-                                font.bold: true
-                                color: win.mutedColor
+                                spacing: 8
+
+                                Label {
+                                    objectName: "machineNameLabel"
+                                    Layout.fillWidth: true
+                                    text: backend.machineName
+                                    font.pixelSize: 13
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+
+                                ActionButton {
+                                    text: qsTr("Rename")
+                                    subtle: true
+                                    implicitHeight: 28
+                                    onClicked: nameDialog.open()
+                                }
                             }
 
                             Label {
@@ -641,6 +656,38 @@ ApplicationWindow {
     }
 
     Dialog {
+        id: nameDialog
+        objectName: "nameDialog"
+        anchors.centerIn: Overlay.overlay
+        modal: true
+        title: qsTr("Machine Name")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.width: 1
+            border.color: win.borderColor
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: {
+            machineNameField.text = backend.machineName
+            machineNameField.selectAll()
+            machineNameField.forceActiveFocus()
+        }
+        onAccepted: backend.setMachineName(machineNameField.text)
+
+        TextField {
+            id: machineNameField
+            objectName: "machineNameField"
+            implicitWidth: 320
+            placeholderText: qsTr("e.g. Main, Hermes, Lenovo")
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+            onAccepted: nameDialog.accept()
+        }
+    }
+
+    Dialog {
         id: puckIpDialog
         objectName: "puckIpDialog"
         anchors.centerIn: Overlay.overlay
@@ -694,6 +741,7 @@ ApplicationWindow {
                 model: [
                     { keys: "Space", action: qsTr("Start or stop the bridge") },
                     { keys: "Ctrl+R", action: qsTr("Restart the bridge service") },
+                    { keys: "E", action: qsTr("Rename this machine") },
                     { keys: "U", action: qsTr("Copy bridge URL") },
                     { keys: "C", action: qsTr("Copy bridge secret") },
                     { keys: "R", action: qsTr("Rotate bridge secret") },

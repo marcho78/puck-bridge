@@ -19,9 +19,10 @@
   "Error": "Error",
   "IP": "IP",
   "Listening on port %1": "Listening on port %1",
+  "Machine Name": "Machine Name",
+  "Machine name saved": "Machine name saved",
   "New Shortcut": "New Shortcut",
   "OK": "OK",
-  "Pairing": "Pairing",
   "Press ? for shortcuts": "Press ? for shortcuts",
   "Press N to add a shortcut": "Press N to add a shortcut",
   "Puck Console": "Puck Console",
@@ -29,6 +30,8 @@
   "Quit": "Quit",
   "Ready for Puck OS": "Ready for Puck OS",
   "Remove": "Remove",
+  "Rename": "Rename",
+  "Rename this machine": "Rename this machine",
   "Restart": "Restart",
   "Restart the bridge service": "Restart the bridge service",
   "Rotate": "Rotate",
@@ -47,5 +50,6 @@
   "UFW rule copied": "UFW rule copied",
   "Workspace %1": "Workspace %1",
   "Workspace %1 · %2": "Workspace %1 · %2",
-  "e.g. 192.168.1.134": "e.g. 192.168.1.134"
+  "e.g. 192.168.1.134": "e.g. 192.168.1.134",
+  "e.g. Main, Hermes, Lenovo": "e.g. Main, Hermes, Lenovo"
 }

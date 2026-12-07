@@ -15,6 +15,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QSysInfo>
 #include <QTcpSocket>
 
 #include "theme.h"
@@ -69,6 +70,7 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
     loadConfig();
     m_server.setSecret(m_secret);
     m_server.setAllowedCidrs(m_allowedCidrs);
+    m_server.setMachineName(m_machineName);
 
     m_configDebounce.setSingleShot(true);
     m_configDebounce.setInterval(120);
@@ -86,6 +88,10 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
         loadConfig();
         m_server.setSecret(m_secret);
         m_server.setAllowedCidrs(m_allowedCidrs);
+        m_server.setMachineName(m_machineName);
+        if (m_server.isListening()) {
+            m_server.sendBeaconNow();
+        }
         watchConfigFile();
         emit configChanged();
         emit shortcutsChanged();
@@ -187,6 +193,10 @@ QString Backend::detectLanIp() {
     return "127.0.0.1";
 }
 
+QString Backend::machineName() const {
+    return m_machineName.isEmpty() ? QSysInfo::machineHostName() : m_machineName;
+}
+
 QString Backend::bridgeUrl() const {
     return QString("http://%1:%2/action").arg(m_lanIp).arg(port());
 }
@@ -241,6 +251,7 @@ void Backend::loadConfig() {
     if (m_secret.isEmpty()) {
         m_secret = generateSecret();
     }
+    m_machineName = root.value("name").toString().trimmed().left(28);
     m_puckIp = root.value("puck_ip").toString().trimmed();
     m_runner.setAllowDestructive(root.value("allow_destructive").toBool(false));
     m_runner.setNotifyOnAction(root.value("notify_on_action").toBool(false));
@@ -282,6 +293,7 @@ bool Backend::saveConfig() {
     root["host"] = m_host;
     root["port"] = m_port;
     root["secret"] = m_secret;
+    root["name"] = m_machineName;
     root["puck_ip"] = m_puckIp;
     root["allow_destructive"] = m_runner.allowDestructive();
     root["notify_on_action"] = m_runner.notifyOnAction();
@@ -582,6 +594,21 @@ void Backend::setPuckIp(const QString &ip) {
     m_puckIp = cleaned;
     saveConfig();
     emit configChanged();
+}
+
+void Backend::setMachineName(const QString &name) {
+    const QString cleaned = name.trimmed().left(28);
+    if (cleaned == m_machineName) {
+        return;
+    }
+    m_machineName = cleaned;
+    m_server.setMachineName(m_machineName);
+    saveConfig();
+    if (m_server.isListening()) {
+        m_server.sendBeaconNow();
+    }
+    emit configChanged();
+    setBanner("name_saved");
 }
 
 void Backend::setAllowDestructive(bool allow) {

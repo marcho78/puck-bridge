@@ -347,11 +347,15 @@ private slots:
         QVERIFY(gui.backgroundRunning());
         QVERIFY(gui.statusError().isEmpty());
 
-        // Rotating secret in GUI is hot-reloaded by the background daemon via QFileSystemWatcher.
+        // Rotating secret and renaming machine in GUI hot-reloads in the background daemon.
         const QString oldSecret = daemon.secret();
         gui.rotateSecret();
+        gui.setMachineName("Studio");
         QVERIFY(gui.secret() != oldSecret);
         QTRY_COMPARE_WITH_TIMEOUT(daemon.secret(), gui.secret(), 2000);
+        QTRY_COMPARE_WITH_TIMEOUT(daemon.machineName(), QString("Studio"), 2000);
+        const auto health = sendHttp(static_cast<quint16>(port), "GET", "/health");
+        QCOMPARE(health.json.value("hostname").toString(), QString("Studio"));
     }
 
     void backendFollowsHyprlandEventsAndMorphsDeck() {

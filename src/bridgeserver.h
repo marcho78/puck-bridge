@@ -37,6 +37,9 @@ public:
     void setAllowedCidrs(const QStringList &cidrs) { m_allowedCidrs = cidrs; }
     QStringList allowedCidrs() const { return m_allowedCidrs; }
 
+    void setMachineName(const QString &name) { m_machineName = name.trimmed(); }
+    QString machineName() const;
+
     void setBeaconPort(quint16 port) { m_beaconPort = port; }
     QByteArray buildBeaconPayload() const;
     void sendBeaconNow();
@@ -62,5 +65,6 @@ private:
     ContextProvider m_contextProvider;
     DeckProvider m_deckProvider;
     QString m_secret;
+    QString m_machineName;
     QStringList m_allowedCidrs;
 };
