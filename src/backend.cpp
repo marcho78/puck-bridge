@@ -242,33 +242,6 @@ QVariantList Backend::installedApps() const {
     out.append(QVariantMap{{"id", ""}, {"name", "Active Window (Any App)"}, {"category", "any"}});
     out.append(QVariantMap{{"id", "system"}, {"name", "System / Omarchy"}, {"category", "system"}});
 
-    // Include attached Skills AND discovered executable app skills (e.g. Uber TV, Uber Notebook)
-    // right in the App picker so plugins without .desktop files are still auto-detected!
-    QSet<QString> seenSkills;
-    const auto skills = m_runner.skills();
-    for (auto it = skills.constBegin(); it != skills.constEnd(); ++it) {
-        const SkillProfile &sp = it.value();
-        seenSkills.insert(sp.name);
-        const QString disp = sp.app.isEmpty() ? sp.name : QString("%1 (Skill)").arg(sp.app);
-        out.append(QVariantMap{
-            {"id", "skill:" + sp.name},
-            {"name", disp},
-            {"category", "skill:" + sp.name},
-        });
-    }
-    for (const SkillProfile &sp : m_availableSkills) {
-        if (seenSkills.contains(sp.name) || sp.prefixes.isEmpty() || sp.commands.isEmpty()) {
-            continue;
-        }
-        seenSkills.insert(sp.name);
-        const QString disp = sp.app.isEmpty() ? sp.name : QString("%1 (Skill)").arg(sp.app);
-        out.append(QVariantMap{
-            {"id", "skill:" + sp.name},
-            {"name", disp},
-            {"category", "skill:" + sp.name},
-        });
-    }
-
     auto classify = [](const DesktopApp &app) -> QString {
         const QString h = (app.stem + " " + app.name + " " + app.wmClass + " " + app.genericName).toLower();
         if (h.contains("chrom") || h.contains("brave") || h.contains("firefox") || h.contains("zen")
@@ -302,11 +275,15 @@ QVariantList Backend::installedApps() const {
         return "generic";
     };
 
+    // Track which skills are already covered by an installed .desktop app so we never show duplicates.
+    QSet<QString> coveredSkills;
     QList<DesktopApp> sorted = m_appCatalog.apps();
     std::sort(sorted.begin(), sorted.end(), [](const DesktopApp &a, const DesktopApp &b) {
         return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
     });
 
+    QVariantList skillDesktopEntries;
+    QVariantList regularDesktopEntries;
     QSet<QString> seenNames;
     for (const DesktopApp &app : sorted) {
         const QString normName = app.name.trimmed();
@@ -314,16 +291,61 @@ QVariantList Backend::installedApps() const {
             continue;
         }
         seenNames.insert(normName.toLower());
-        out.append(QVariantMap{
+        const QVariantMap sk = findSkillForApp(app.stem, normName);
+        const bool hasSkill = sk.value("found").toBool();
+        QVariantMap item{
             {"id", app.stem},
-            {"name", normName},
+            {"name", hasSkill ? QString("%1 (Skill)").arg(normName) : normName},
             {"category", classify(app)},
+            {"skillName", hasSkill ? sk.value("name").toString() : QString()},
+        };
+        if (hasSkill) {
+            coveredSkills.insert(sk.value("name").toString());
+            skillDesktopEntries.append(item);
+        } else {
+            regularDesktopEntries.append(item);
+        }
+    }
+
+    // Put skill-backed apps & shell plugins (e.g. Uber Notebook, Uber TV) right after System so they're easy to find.
+    for (const QVariant &entry : skillDesktopEntries) {
+        out.append(entry);
+    }
+    QSet<QString> seenSkills;
+    const auto skills = m_runner.skills();
+    for (auto it = skills.constBegin(); it != skills.constEnd(); ++it) {
+        const SkillProfile &sp = it.value();
+        if (coveredSkills.contains(sp.name) || seenSkills.contains(sp.name)) continue;
+        seenSkills.insert(sp.name);
+        const QString disp = sp.app.isEmpty() ? sp.name : QString("%1 (Skill)").arg(sp.app);
+        out.append(QVariantMap{
+            {"id", "skill:" + sp.name},
+            {"name", disp},
+            {"category", "skill:" + sp.name},
+            {"skillName", sp.name},
         });
+    }
+    for (const SkillProfile &sp : m_availableSkills) {
+        if (coveredSkills.contains(sp.name) || seenSkills.contains(sp.name)
+            || sp.prefixes.isEmpty() || sp.commands.isEmpty()) {
+            continue;
+        }
+        seenSkills.insert(sp.name);
+        const QString disp = sp.app.isEmpty() ? sp.name : QString("%1 (Skill)").arg(sp.app);
+        out.append(QVariantMap{
+            {"id", "skill:" + sp.name},
+            {"name", disp},
+            {"category", "skill:" + sp.name},
+            {"skillName", sp.name},
+        });
+    }
+    for (const QVariant &entry : regularDesktopEntries) {
+        out.append(entry);
     }
     return out;
 }
 
-QVariantList Backend::presetsForApp(const QString &category) const {
+QVariantList Backend::presetsForApp(const QString &category, const QString &skillName) const {
     auto keyPreset = [](const QString &slug, const QString &label, const QString &combo) {
         QString display;
         ActionRunner::buildHotkeyCommand(combo, &display);
@@ -340,16 +362,18 @@ QVariantList Backend::presetsForApp(const QString &category) const {
     };
 
     const QString cat = category.trimmed().toLower();
-    if (cat.startsWith("skill:")) {
-        const QString skillName = cat.mid(6);
+    const QString resolvedSkill = !skillName.trimmed().isEmpty()
+        ? skillName.trimmed().toLower()
+        : (cat.startsWith("skill:") ? cat.mid(6) : QString());
+    if (!resolvedSkill.isEmpty()) {
         const auto skills = m_runner.skills();
         const SkillProfile *spPtr = nullptr;
-        const auto skIt = skills.constFind(skillName);
+        const auto skIt = skills.constFind(resolvedSkill);
         if (skIt != skills.constEnd()) {
             spPtr = &skIt.value();
         } else {
             for (const SkillProfile &cand : m_availableSkills) {
-                if (cand.name == skillName) {
+                if (cand.name == resolvedSkill) {
                     spPtr = &cand;
                     break;
                 }

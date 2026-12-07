@@ -90,7 +90,7 @@ public:
     Q_INVOKABLE bool detachSkill(const QString &name);
     Q_INVOKABLE void refreshAvailableSkills();
     Q_INVOKABLE QVariantMap findSkillForApp(const QString &appId, const QString &appName) const;
-    Q_INVOKABLE QVariantList presetsForApp(const QString &category) const;
+    Q_INVOKABLE QVariantList presetsForApp(const QString &category, const QString &skillName = {}) const;
     Q_INVOKABLE bool removeShortcut(const QString &name);
     Q_INVOKABLE void clearActivity();
     Q_INVOKABLE void setPuckIp(const QString &ip);

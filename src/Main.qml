@@ -756,9 +756,9 @@ ApplicationWindow {
             selectedAppId = item.id || ""
             selectedAppName = item.name || ""
             selectedCategory = item.category || "any"
-            matchedSkill = backend.findSkillForApp(selectedAppId, selectedAppName)
-            appPresets = backend.presetsForApp(selectedCategory)
-            scType = (selectedCategory === "system" || selectedCategory.indexOf("skill:") === 0) ? 1 : 0
+            matchedSkill = backend.findSkillForApp(selectedAppId, selectedAppName.replace(" (Skill)", ""))
+            appPresets = backend.presetsForApp(selectedCategory, (matchedSkill && matchedSkill.found) ? matchedSkill.name : "")
+            scType = (selectedCategory === "system" || (matchedSkill && matchedSkill.found)) ? 1 : 0
         }
 
         function applyPreset(preset) {
