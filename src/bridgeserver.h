@@ -5,6 +5,8 @@
 #include <QObject>
 #include <QStringList>
 #include <QTcpServer>
+#include <QTimer>
+#include <QUdpSocket>
 #include <functional>
 
 #include "actions.h"
@@ -35,6 +37,10 @@ public:
     void setAllowedCidrs(const QStringList &cidrs) { m_allowedCidrs = cidrs; }
     QStringList allowedCidrs() const { return m_allowedCidrs; }
 
+    void setBeaconPort(quint16 port) { m_beaconPort = port; }
+    QByteArray buildBeaconPayload() const;
+    void sendBeaconNow();
+
     static bool constantTimeEquals(const QByteArray &a, const QByteArray &b);
     bool isAddressAllowed(const QHostAddress &addr) const;
 
@@ -49,6 +55,9 @@ private:
     void sendJson(class QTcpSocket *socket, int statusCode, const QJsonObject &body);
 
     QTcpServer m_server;
+    QUdpSocket m_beaconSocket;
+    QTimer m_beaconTimer;
+    quint16 m_beaconPort = 8766;
     ActionRunner *m_runner = nullptr;
     ContextProvider m_contextProvider;
     DeckProvider m_deckProvider;

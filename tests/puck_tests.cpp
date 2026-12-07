@@ -12,6 +12,7 @@
 #include <QRegularExpression>
 #include <QTcpSocket>
 #include <QTemporaryDir>
+#include <QUdpSocket>
 #include <QtTest>
 
 #include "actions.h"
@@ -312,6 +313,20 @@ private slots:
         const auto deck = sendHttp(port, "GET", "/deck", key);
         QCOMPARE(deck.status, 200);
         QVERIFY(!deck.json.value("tiles").toArray().isEmpty());
+
+        // Verify UDP LAN discovery beacon emits valid Puck JSON.
+        QUdpSocket listener;
+        QVERIFY(listener.bind(QHostAddress::LocalHost, 0));
+        backend.bridgeServer()->setBeaconPort(listener.localPort());
+        backend.bridgeServer()->sendBeaconNow();
+        QTRY_VERIFY_WITH_TIMEOUT(listener.hasPendingDatagrams(), 1500);
+        QByteArray dgram;
+        dgram.resize(static_cast<qsizetype>(listener.pendingDatagramSize()));
+        listener.readDatagram(dgram.data(), dgram.size());
+        const QJsonObject bObj = QJsonDocument::fromJson(dgram).object();
+        QCOMPARE(bObj.value("service").toString(), QString("puck"));
+        QCOMPARE(bObj.value("port").toInt(), static_cast<int>(port));
+        QVERIFY(!bObj.value("hostname").toString().isEmpty());
     }
 
     void backendDetectsExistingPuckBridgeAndHotReloadsConfig() {

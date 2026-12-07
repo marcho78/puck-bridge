@@ -2,6 +2,7 @@
 #include "appcatalog.h"
 
 #include <QJsonDocument>
+#include <QNetworkInterface>
 #include <QPointer>
 #include <QSysInfo>
 #include <QTcpSocket>
@@ -44,6 +45,51 @@ BridgeServer::BridgeServer(ActionRunner *runner, ContextProvider contextProvider
       m_contextProvider(std::move(contextProvider)),
       m_deckProvider(std::move(deckProvider)) {
     connect(&m_server, &QTcpServer::newConnection, this, &BridgeServer::handleConnection);
+    m_beaconTimer.setInterval(4000);
+    connect(&m_beaconTimer, &QTimer::timeout, this, &BridgeServer::sendBeaconNow);
+}
+
+QByteArray BridgeServer::buildBeaconPayload() const {
+    QJsonObject obj;
+    obj["service"] = "puck";
+    obj["hostname"] = QSysInfo::machineHostName();
+    obj["port"] = static_cast<int>(m_server.serverPort());
+    obj["version"] = "0.1.0";
+    return QJsonDocument(obj).toJson(QJsonDocument::Compact);
+}
+
+void BridgeServer::sendBeaconNow() {
+    if (!m_server.isListening() || m_beaconPort == 0) {
+        return;
+    }
+    const QByteArray payload = buildBeaconPayload();
+    if (m_server.serverAddress().isLoopback()) {
+        m_beaconSocket.writeDatagram(payload, QHostAddress::LocalHost, m_beaconPort);
+        return;
+    }
+    bool sentAny = false;
+    for (const QNetworkInterface &iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack) || !flags.testFlag(QNetworkInterface::CanBroadcast)) {
+            continue;
+        }
+        const QString name = iface.name().toLower();
+        if (name.startsWith("docker") || name.startsWith("br-") || name.startsWith("veth") || name.startsWith("virbr")) {
+            continue;
+        }
+        for (const QNetworkAddressEntry &entry : iface.addressEntries()) {
+            const QHostAddress ip = entry.ip();
+            const QHostAddress bcast = entry.broadcast();
+            if (ip.protocol() == QAbstractSocket::IPv4Protocol && !ip.isLoopback() && !bcast.isNull()) {
+                m_beaconSocket.writeDatagram(payload, bcast, m_beaconPort);
+                sentAny = true;
+            }
+        }
+    }
+    if (!sentAny) {
+        m_beaconSocket.writeDatagram(payload, QHostAddress::Broadcast, m_beaconPort);
+    }
 }
 
 bool BridgeServer::constantTimeEquals(const QByteArray &a, const QByteArray &b) {
@@ -98,6 +144,10 @@ bool BridgeServer::start(const QHostAddress &address, quint16 port, QString *err
         }
         return false;
     }
+    if (!address.isLoopback() && m_beaconPort > 0) {
+        sendBeaconNow();
+        m_beaconTimer.start();
+    }
     emit runningChanged();
     return true;
 }
@@ -106,6 +156,7 @@ void BridgeServer::stop() {
     if (!m_server.isListening()) {
         return;
     }
+    m_beaconTimer.stop();
     m_server.close();
     emit runningChanged();
 }
