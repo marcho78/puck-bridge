@@ -1,6 +1,7 @@
 {
   "Activity (%Ln)": { "one": "Aktivitet (%Ln)", "other": "Aktivitet (%Ln)" },
   "Add a shortcut": "Tilføj en genvej",
+  "Background service · port %1": "Baggrundstjeneste · port %1",
   "Bridge URL copied": "Bro-URL kopieret",
   "Bridge secret copied": "Bro-hemmelighed kopieret",
   "Bridge secret rotated": "Bro-hemmelighed roteret",

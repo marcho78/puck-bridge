@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFileSystemWatcher>
 #include <QLocalSocket>
 #include <QObject>
 #include <QTimer>
@@ -16,6 +17,7 @@ class Theme;
 class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+    Q_PROPERTY(bool backgroundRunning READ backgroundRunning NOTIFY runningChanged)
     Q_PROPERTY(int port READ port NOTIFY configChanged)
     Q_PROPERTY(QString lanIp READ lanIp NOTIFY configChanged)
     Q_PROPERTY(QString bridgeUrl READ bridgeUrl NOTIFY configChanged)
@@ -37,7 +39,8 @@ public:
                      bool autoStart = true, const QStringList &appSearchDirs = {}, QObject *parent = nullptr);
     ~Backend() override;
 
-    bool running() const { return m_server.isListening(); }
+    bool running() const { return m_server.isListening() || m_externalRunning; }
+    bool backgroundRunning() const { return !m_server.isListening() && m_externalRunning; }
     int port() const { return m_server.isListening() ? static_cast<int>(m_server.serverPort()) : m_port; }
     QString lanIp() const { return m_lanIp; }
     QString bridgeUrl() const;
@@ -96,6 +99,8 @@ private:
 
     void loadConfig();
     bool saveConfig();
+    void watchConfigFile();
+    void probeExternalBridge(int portToCheck);
     void recordActivity(const QString &source, const QString &action, const QString &arg, bool ok,
                         const QString &message);
     void setBanner(const QString &code);
@@ -116,6 +121,10 @@ private:
     QString m_statusError;
     QString m_banner;
     QTimer m_bannerTimer;
+    bool m_externalRunning = false;
+    QFileSystemWatcher m_configWatcher;
+    QTimer m_configDebounce;
+    QByteArray m_lastConfigPayload;
 
     QString m_activeWorkspace = "1";
     QString m_activeWindowClass;

@@ -1,6 +1,7 @@
 {
   "Activity (%Ln)": { "one": "Activity (%Ln)", "other": "Activity (%Ln)" },
   "Add a shortcut": "Add a shortcut",
+  "Background service · port %1": "Background service · port %1",
   "Bridge URL copied": "Bridge URL copied",
   "Bridge secret copied": "Bridge secret copied",
   "Bridge secret rotated": "Bridge secret rotated",

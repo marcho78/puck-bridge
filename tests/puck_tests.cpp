@@ -314,6 +314,26 @@ private slots:
         QVERIFY(!deck.json.value("tiles").toArray().isEmpty());
     }
 
+    void backendDetectsExistingPuckBridgeAndHotReloadsConfig() {
+        QTemporaryDir dir;
+        const QString cfgPath = dir.filePath("config.json");
+        Backend daemon(nullptr, cfgPath, "", false, {dir.path()});
+        QVERIFY(daemon.startServer("127.0.0.1", 0));
+        const int port = daemon.port();
+
+        Backend gui(nullptr, cfgPath, "", false, {dir.path()});
+        QVERIFY(!gui.startServer("127.0.0.1", port));
+        QTRY_VERIFY_WITH_TIMEOUT(gui.running(), 2000);
+        QVERIFY(gui.backgroundRunning());
+        QVERIFY(gui.statusError().isEmpty());
+
+        // Rotating secret in GUI is hot-reloaded by the background daemon via QFileSystemWatcher.
+        const QString oldSecret = daemon.secret();
+        gui.rotateSecret();
+        QVERIFY(gui.secret() != oldSecret);
+        QTRY_COMPARE_WITH_TIMEOUT(daemon.secret(), gui.secret(), 2000);
+    }
+
     void backendFollowsHyprlandEventsAndMorphsDeck() {
         QTemporaryDir dir;
         QLocalServer events;

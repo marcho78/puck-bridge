@@ -140,9 +140,11 @@ ApplicationWindow {
                             Label {
                                 objectName: "statusLabel"
                                 Layout.fillWidth: true
-                                text: backend.running
-                                    ? qsTr("Listening on port %1").arg(backend.port)
-                                    : qsTr("Bridge stopped")
+                                text: backend.backgroundRunning
+                                    ? qsTr("Background service · port %1").arg(backend.port)
+                                    : (backend.running
+                                        ? qsTr("Listening on port %1").arg(backend.port)
+                                        : qsTr("Bridge stopped"))
                                 font.pixelSize: 12
                                 color: backend.running ? theme.accent : win.mutedColor
                                 elide: Text.ElideRight

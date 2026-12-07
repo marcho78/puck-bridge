@@ -15,6 +15,7 @@
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QTcpSocket>
 
 #include "theme.h"
 
@@ -68,6 +69,30 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
     loadConfig();
     m_server.setSecret(m_secret);
     m_server.setAllowedCidrs(m_allowedCidrs);
+
+    m_configDebounce.setSingleShot(true);
+    m_configDebounce.setInterval(120);
+    connect(&m_configDebounce, &QTimer::timeout, this, [this]() {
+        QFile f(m_configPath);
+        if (!f.open(QIODevice::ReadOnly)) {
+            watchConfigFile();
+            return;
+        }
+        const QByteArray current = f.readAll();
+        if (current == m_lastConfigPayload) {
+            watchConfigFile();
+            return;
+        }
+        loadConfig();
+        m_server.setSecret(m_secret);
+        m_server.setAllowedCidrs(m_allowedCidrs);
+        watchConfigFile();
+        emit configChanged();
+        emit shortcutsChanged();
+    });
+    connect(&m_configWatcher, &QFileSystemWatcher::fileChanged, this, [this]() { m_configDebounce.start(); });
+    connect(&m_configWatcher, &QFileSystemWatcher::directoryChanged, this, [this]() { m_configDebounce.start(); });
+    watchConfigFile();
 
     connect(&m_hyprSocket, &QLocalSocket::readyRead, this, [this]() {
         m_hyprBuffer.append(m_hyprSocket.readAll());
@@ -198,7 +223,8 @@ void Backend::loadConfig() {
         m_runner.setShortcuts(defaultShortcuts());
         return;
     }
-    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    m_lastConfigPayload = file.readAll();
+    const QJsonObject root = QJsonDocument::fromJson(m_lastConfigPayload).object();
     if (const QString h = root.value("host").toString().trimmed(); !h.isEmpty()) {
         m_host = h;
     }
@@ -276,8 +302,82 @@ bool Backend::saveConfig() {
     if (!out.commit()) {
         return false;
     }
+    m_lastConfigPayload = payload;
     QFile::setPermissions(m_configPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    watchConfigFile();
     return true;
+}
+
+void Backend::watchConfigFile() {
+    if (!m_configWatcher.files().isEmpty()) {
+        m_configWatcher.removePaths(m_configWatcher.files());
+    }
+    if (!m_configWatcher.directories().isEmpty()) {
+        m_configWatcher.removePaths(m_configWatcher.directories());
+    }
+    const QFileInfo fi(m_configPath);
+    if (fi.exists()) {
+        m_configWatcher.addPath(fi.absoluteFilePath());
+    }
+    if (fi.dir().exists()) {
+        m_configWatcher.addPath(fi.absolutePath());
+    }
+}
+
+void Backend::probeExternalBridge(int portToCheck) {
+    if (portToCheck <= 0) {
+        return;
+    }
+    auto *sock = new QTcpSocket(this);
+    auto buf = std::make_shared<QByteArray>();
+    auto *timer = new QTimer(sock);
+    timer->setSingleShot(true);
+    auto settled = std::make_shared<bool>(false);
+
+    auto finishProbe = [this, sock, timer, settled](bool isPuckBridge) {
+        if (*settled) {
+            return;
+        }
+        *settled = true;
+        timer->stop();
+        sock->abort();
+        sock->deleteLater();
+        if (isPuckBridge) {
+            m_externalRunning = true;
+            if (!m_statusError.isEmpty()) {
+                m_statusError.clear();
+                emit statusErrorChanged();
+            }
+            emit runningChanged();
+            emit configChanged();
+        }
+    };
+
+    connect(timer, &QTimer::timeout, sock, [finishProbe]() { finishProbe(false); });
+    connect(sock, &QTcpSocket::errorOccurred, sock, [finishProbe](QAbstractSocket::SocketError) { finishProbe(false); });
+    connect(sock, &QTcpSocket::connected, sock, [sock]() {
+        sock->write("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        sock->flush();
+    });
+    connect(sock, &QTcpSocket::readyRead, sock, [sock, buf, finishProbe]() {
+        buf->append(sock->readAll());
+        const qsizetype sep = buf->indexOf("\r\n\r\n");
+        if (sep < 0) {
+            return;
+        }
+        const auto obj = QJsonDocument::fromJson(buf->mid(sep + 4)).object();
+        if (obj.value("ok").toBool() && obj.value("service").toString() == "puck") {
+            finishProbe(true);
+        }
+    });
+    connect(sock, &QTcpSocket::disconnected, sock, [buf, finishProbe]() {
+        const qsizetype sep = buf->indexOf("\r\n\r\n");
+        const auto obj = sep >= 0 ? QJsonDocument::fromJson(buf->mid(sep + 4)).object() : QJsonObject{};
+        finishProbe(obj.value("ok").toBool() && obj.value("service").toString() == "puck");
+    });
+
+    timer->start(1200);
+    sock->connectToHost(QHostAddress::LocalHost, static_cast<quint16>(portToCheck));
 }
 
 DesktopContext Backend::currentContext() const {
@@ -320,7 +420,14 @@ bool Backend::startServer(const QString &hostOverride, int portOverride) {
     if (!m_server.start(addr, static_cast<quint16>(p), &err)) {
         m_statusError = err;
         emit statusErrorChanged();
+        if (p > 0) {
+            probeExternalBridge(p);
+        }
         return false;
+    }
+    if (m_externalRunning) {
+        m_externalRunning = false;
+        emit runningChanged();
     }
     if (!m_statusError.isEmpty()) {
         m_statusError.clear();
@@ -331,7 +438,20 @@ bool Backend::startServer(const QString &hostOverride, int portOverride) {
 }
 
 void Backend::stopServer() {
-    m_server.stop();
+    if (m_server.isListening()) {
+        m_server.stop();
+        return;
+    }
+    if (m_externalRunning) {
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, proc](int, QProcess::ExitStatus) {
+                    proc->deleteLater();
+                    m_externalRunning = false;
+                    emit runningChanged();
+                });
+        proc->start("systemctl", {"--user", "stop", "puck.service"});
+    }
 }
 
 void Backend::toggleServer() {
