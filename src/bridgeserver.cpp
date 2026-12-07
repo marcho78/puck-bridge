@@ -3,6 +3,7 @@
 
 #include <QJsonDocument>
 #include <QPointer>
+#include <QSysInfo>
 #include <QTcpSocket>
 #include <QTimer>
 #include <QUrlQuery>
@@ -219,7 +220,8 @@ void BridgeServer::processHttpRequest(QTcpSocket *socket, const QByteArray &raw)
     }
 
     if (method == "GET" && (path == "/health" || path == "/v1/health")) {
-        sendJson(socket, 200, {{"ok", true}, {"service", "puck"}, {"version", "0.1.0"}});
+        sendJson(socket, 200,
+                 {{"ok", true}, {"service", "puck"}, {"version", "0.1.0"}, {"hostname", QSysInfo::machineHostName()}});
         return;
     }
 
@@ -247,7 +249,8 @@ void BridgeServer::processHttpRequest(QTcpSocket *socket, const QByteArray &raw)
         QJsonObject themeObj;
         themeObj["name"] = ctx.themeName;
         themeObj["colors"] = ctx.themeColors;
-        sendJson(socket, 200, {{"ok", true}, {"window", winObj}, {"theme", themeObj}});
+        sendJson(socket, 200,
+                 {{"ok", true}, {"hostname", QSysInfo::machineHostName()}, {"window", winObj}, {"theme", themeObj}});
         return;
     }
 

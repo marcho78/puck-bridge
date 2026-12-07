@@ -290,6 +290,7 @@ private slots:
         const auto health = sendHttp(port, "GET", "/health");
         QCOMPARE(health.status, 200);
         QVERIFY(health.json.value("ok").toBool());
+        QVERIFY(!health.json.value("hostname").toString().isEmpty());
 
         const auto unauth = sendHttp(port, "POST", "/action", {}, "{\"action\":\"help\"}");
         QCOMPARE(unauth.status, 401);
