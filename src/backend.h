@@ -34,6 +34,7 @@ class Backend : public QObject {
     Q_PROPERTY(QVariantList activity READ activity NOTIFY activityChanged)
     Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
     Q_PROPERTY(QStringList shortcutApps READ shortcutApps NOTIFY shortcutsChanged)
+    Q_PROPERTY(QVariantList appProfiles READ appProfiles NOTIFY profilesChanged)
     Q_PROPERTY(QVariantList attachedSkills READ attachedSkills NOTIFY skillsChanged)
     Q_PROPERTY(QVariantList availableSkills READ availableSkills NOTIFY skillsChanged)
     Q_PROPERTY(QVariantList installedApps READ installedApps NOTIFY installedAppsChanged)
@@ -64,6 +65,7 @@ public:
     QVariantList activity() const { return m_activity; }
     QVariantList shortcuts() const;
     QStringList shortcutApps() const;
+    QVariantList appProfiles() const;
     QVariantList attachedSkills() const;
     QVariantList availableSkills() const;
     QVariantList installedApps() const;
@@ -88,7 +90,11 @@ public:
     Q_INVOKABLE void runAction(const QString &action, const QString &arg = {});
     Q_INVOKABLE bool addShortcut(const QString &name, const QString &commandLine);
     Q_INVOKABLE bool addHotkeyShortcut(const QString &name, const QString &combo, const QString &targetApp = {});
+    Q_INVOKABLE QString saveShortcut(const QString &oldName, const QString &name, bool isHotkey, const QString &combo,
+                                     const QString &commandLine, const QString &targetApp = {});
     Q_INVOKABLE bool attachSkill(const QString &path, const QString &appName = {});
+    Q_INVOKABLE QString updateSkill(const QString &oldName, const QString &path, const QString &appName,
+                                    const QString &prefixesCsv = {});
     Q_INVOKABLE bool detachSkill(const QString &name);
     Q_INVOKABLE void refreshAvailableSkills();
     Q_INVOKABLE QVariantMap findSkillForApp(const QString &appId, const QString &appName) const;
@@ -111,6 +117,7 @@ signals:
     void activityChanged();
     void shortcutsChanged();
     void skillsChanged();
+    void profilesChanged();
     void installedAppsChanged();
     void bannerChanged();
 

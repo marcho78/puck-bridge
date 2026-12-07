@@ -765,9 +765,31 @@ private slots:
         QCOMPARE(badRes.httpStatus, 403);
         QVERIFY(lastCmd.isEmpty());
 
-        // Persists across reload.
+        // Persists across reload AND appears in appProfiles even with 0 manual shortcuts.
         Backend reloaded(nullptr, cfgPath, "", false, {});
         QCOMPARE(reloaded.attachedSkills().size(), 1);
+        bool sawUberTvProfile = false;
+        for (const QVariant &v : reloaded.appProfiles()) {
+            const QVariantMap pm = v.toMap();
+            if (pm.value("app").toString() == "Uber TV") {
+                sawUberTvProfile = true;
+                QVERIFY(pm.value("skillAttached").toBool());
+                QCOMPARE(pm.value("skillCommands").toInt(), 3);
+                QCOMPARE(pm.value("shortcutCount").toInt(), 0);
+            }
+        }
+        QVERIFY(sawUberTvProfile);
+
+        // Editing & renaming a shortcut works cleanly and sanitizes spaces.
+        QCOMPARE(reloaded.saveShortcut("", "Watch ESPN", false, "", "omarchy-shell om-pg watch 101", ""), QString());
+        QVERIFY(reloaded.actionRunner()->shortcuts().contains("watch_espn"));
+        QCOMPARE(reloaded.saveShortcut("watch_espn", "espn_tv", false, "", "omarchy-shell om-pg watch 202", ""), QString());
+        QVERIFY(!reloaded.actionRunner()->shortcuts().contains("watch_espn"));
+        QVERIFY(reloaded.actionRunner()->shortcuts().contains("espn_tv"));
+
+        // Editing a skill updates its app label and validates safe prefixes.
+        QCOMPARE(reloaded.updateSkill("program-guide", skillPath, "Uber TV Live", "omarchy-shell om-pg"), QString());
+        QVERIFY(!reloaded.updateSkill("program-guide", skillPath, "Uber TV Live", "rm -rf").isEmpty());
     }
 };
 

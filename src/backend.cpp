@@ -59,6 +59,9 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
           this) {
     m_runner.setAppCatalog(&m_appCatalog);
     connect(&m_appCatalog, &AppCatalog::changed, this, &Backend::installedAppsChanged);
+    connect(this, &Backend::shortcutsChanged, this, &Backend::profilesChanged);
+    connect(this, &Backend::skillsChanged, this, &Backend::profilesChanged);
+    connect(this, &Backend::installedAppsChanged, this, &Backend::profilesChanged);
     m_bannerTimer.setSingleShot(true);
     connect(&m_bannerTimer, &QTimer::timeout, this, [this]() {
         m_banner.clear();
@@ -261,18 +264,30 @@ QVariantList Backend::shortcuts() const {
     QVariantList list;
     const auto map = m_runner.shortcuts();
     for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
-        const QString appName = resolveShortcutApp(it.value());
-        QStringList cleanArgv = it.value();
+        const QStringList &argv = it.value();
+        const QString appName = resolveShortcutApp(argv);
+        QString rawApp;
+        QStringList cleanArgv = argv;
         if (cleanArgv.size() >= 3 && cleanArgv[0] == "@app") {
+            rawApp = cleanArgv[1];
             cleanArgv = cleanArgv.mid(2);
+        }
+        const bool isHk = !cleanArgv.isEmpty() && cleanArgv.first() == "wtype";
+        const QString shortDisp = ActionRunner::formatShortcutDisplay(cleanArgv);
+        QString combo;
+        if (isHk) {
+            combo = shortDisp;
+            combo.replace(" + ", "+");
         }
         QVariantMap item;
         item["name"] = it.key();
         item["app"] = appName;
-        item["command"] = ActionRunner::formatShortcutDisplay(it.value());
-        item["shortCommand"] = ActionRunner::formatShortcutDisplay(cleanArgv);
-        item["isHotkey"] = (!it.value().isEmpty() && it.value().first() == "wtype")
-            || (it.value().size() >= 3 && it.value().first() == "@app" && it.value()[2] == "wtype");
+        item["rawApp"] = rawApp;
+        item["command"] = ActionRunner::formatShortcutDisplay(argv);
+        item["shortCommand"] = shortDisp;
+        item["rawCommand"] = cleanArgv.join(' ');
+        item["combo"] = combo;
+        item["isHotkey"] = isHk;
         list.append(item);
     }
     std::sort(list.begin(), list.end(), [](const QVariant &a, const QVariant &b) {
@@ -283,6 +298,68 @@ QVariantList Backend::shortcuts() const {
         return ma.value("name").toString().compare(mb.value("name").toString(), Qt::CaseInsensitive) < 0;
     });
     return list;
+}
+
+QVariantList Backend::appProfiles() const {
+    QMap<QString, QVariantList> grouped;
+    QMap<QString, SkillProfile> attachedByApp;
+
+    for (const QVariant &v : shortcuts()) {
+        const QVariantMap item = v.toMap();
+        grouped[item.value("app").toString()].append(item);
+    }
+
+    // Ensure EVERY attached skill gets an App Profile even if it has 0 manual shortcuts yet!
+    const auto attached = m_runner.skills();
+    for (auto it = attached.constBegin(); it != attached.constEnd(); ++it) {
+        const SkillProfile &sp = it.value();
+        const QString appTitle = sp.app.isEmpty() ? sp.name : sp.app;
+        attachedByApp.insert(appTitle, sp);
+        if (!grouped.contains(appTitle)) {
+            grouped.insert(appTitle, QVariantList{});
+        }
+    }
+
+    QStringList keys = grouped.keys();
+    std::sort(keys.begin(), keys.end(), [](const QString &a, const QString &b) {
+        return a.compare(b, Qt::CaseInsensitive) < 0;
+    });
+
+    QVariantList out;
+    for (const QString &app : keys) {
+        QVariantMap profile;
+        profile["app"] = app;
+        profile["shortcutCount"] = static_cast<int>(grouped[app].size());
+        profile["shortcuts"] = grouped[app];
+
+        if (attachedByApp.contains(app)) {
+            const SkillProfile &sp = attachedByApp[app];
+            QVariantList cmds;
+            for (const SkillCommand &sc : sp.commands) {
+                cmds.append(QVariantMap{{"cmd", sc.cmd}, {"desc", sc.desc}});
+            }
+            profile["skillFound"] = true;
+            profile["skillAttached"] = true;
+            profile["skillName"] = sp.name;
+            profile["skillPath"] = sp.path;
+            profile["skillPrefixes"] = sp.prefixes.join(", ");
+            profile["skillDescription"] = sp.description;
+            profile["skillCommands"] = static_cast<int>(sp.commands.size());
+            profile["skillCommandList"] = cmds;
+        } else {
+            const QVariantMap sk = findSkillForApp(app, app);
+            profile["skillFound"] = sk.value("found").toBool();
+            profile["skillAttached"] = sk.value("attached").toBool();
+            profile["skillName"] = sk.value("name").toString();
+            profile["skillPath"] = sk.value("path").toString();
+            profile["skillPrefixes"] = sk.value("prefixes").toString();
+            profile["skillDescription"] = QString();
+            profile["skillCommands"] = sk.value("commandCount").toInt();
+            profile["skillCommandList"] = QVariantList{};
+        }
+        out.append(profile);
+    }
+    return out;
 }
 
 QStringList Backend::shortcutApps() const {
@@ -921,47 +998,57 @@ void Backend::runAction(const QString &action, const QString &arg) {
     });
 }
 
-bool Backend::addShortcut(const QString &name, const QString &commandLine) {
-    const QString key = name.trimmed().toLower();
+QString Backend::saveShortcut(const QString &oldName, const QString &name, bool isHotkey, const QString &combo,
+                              const QString &commandLine, const QString &targetApp) {
+    QString key = name.trimmed().toLower();
+    key.replace(QRegularExpression("\\s+"), "_");
     static const QRegularExpression nameRe("^[a-z0-9_-]{1,32}$");
+    if (key.isEmpty()) {
+        return "Enter a shortcut name";
+    }
     if (!nameRe.match(key).hasMatch()) {
-        return false;
+        return "Use letters, numbers, spaces, - or _ in the name";
     }
-    const QStringList argv = QProcess::splitCommand(commandLine.trimmed());
-    if (argv.isEmpty()) {
-        return false;
+
+    QStringList argv;
+    if (isHotkey) {
+        argv = ActionRunner::buildHotkeyCommand(combo);
+        if (argv.isEmpty()) {
+            return "Choose a key (e.g. T, M, Enter, F5)";
+        }
+        const QString cleanApp = targetApp.trimmed();
+        if (!cleanApp.isEmpty() && cleanApp != "system" && !cleanApp.startsWith("skill:")) {
+            argv.prepend(cleanApp);
+            argv.prepend("@app");
+        }
+    } else {
+        argv = QProcess::splitCommand(commandLine.trimmed());
+        if (argv.isEmpty()) {
+            return "Enter a command to run";
+        }
     }
+
     auto map = m_runner.shortcuts();
+    const QString oldKey = oldName.trimmed().toLower();
+    if (!oldKey.isEmpty() && oldKey != key) {
+        map.remove(oldKey);
+    }
     map.insert(key, argv);
     m_runner.setShortcuts(map);
-    saveConfig();
+    if (!saveConfig()) {
+        return "Could not save config.json";
+    }
     emit shortcutsChanged();
     setBanner("shortcut_saved");
-    return true;
+    return {};
+}
+
+bool Backend::addShortcut(const QString &name, const QString &commandLine) {
+    return saveShortcut({}, name, false, {}, commandLine, {}).isEmpty();
 }
 
 bool Backend::addHotkeyShortcut(const QString &name, const QString &combo, const QString &targetApp) {
-    const QString key = name.trimmed().toLower();
-    static const QRegularExpression nameRe("^[a-z0-9_-]{1,32}$");
-    if (!nameRe.match(key).hasMatch()) {
-        return false;
-    }
-    QStringList argv = ActionRunner::buildHotkeyCommand(combo);
-    if (argv.isEmpty()) {
-        return false;
-    }
-    const QString cleanApp = targetApp.trimmed();
-    if (!cleanApp.isEmpty() && cleanApp != "system") {
-        argv.prepend(cleanApp);
-        argv.prepend("@app");
-    }
-    auto map = m_runner.shortcuts();
-    map.insert(key, argv);
-    m_runner.setShortcuts(map);
-    saveConfig();
-    emit shortcutsChanged();
-    setBanner("shortcut_saved");
-    return true;
+    return saveShortcut({}, name, true, combo, {}, targetApp).isEmpty();
 }
 
 bool Backend::removeShortcut(const QString &name) {
@@ -1097,6 +1184,11 @@ QVariantMap Backend::findSkillForApp(const QString &appId, const QString &appNam
 }
 
 bool Backend::attachSkill(const QString &path, const QString &appName) {
+    return updateSkill({}, path, appName, {}).isEmpty();
+}
+
+QString Backend::updateSkill(const QString &oldName, const QString &path, const QString &appName,
+                             const QString &prefixesCsv) {
     QString cleanPath = path.trimmed();
     if (cleanPath.startsWith("file://")) {
         cleanPath = QUrl(cleanPath).toLocalFile();
@@ -1104,18 +1196,43 @@ bool Backend::attachSkill(const QString &path, const QString &appName) {
     if (cleanPath.startsWith("~/")) {
         cleanPath = QDir::homePath() + cleanPath.mid(1);
     }
+    if (cleanPath.isEmpty()) {
+        return "Enter a path to a SKILL.md file";
+    }
     auto parsed = SkillCatalog::parseFile(cleanPath, appName);
     if (!parsed) {
-        return false;
+        return "Could not read SKILL.md at that path";
+    }
+    if (!prefixesCsv.trimmed().isEmpty()) {
+        QStringList customPrefixes;
+        for (const QString &raw : prefixesCsv.split(',', Qt::SkipEmptyParts)) {
+            const QString p = raw.trimmed();
+            const QStringList toks = QProcess::splitCommand(p);
+            if (!SkillCatalog::isSafePrefix(toks)) {
+                return QString("Unsafe or invalid command prefix: %1").arg(p);
+            }
+            if (!customPrefixes.contains(p)) {
+                customPrefixes.append(p);
+            }
+        }
+        if (!customPrefixes.isEmpty()) {
+            parsed->prefixes = customPrefixes;
+        }
     }
     auto skills = m_runner.skills();
+    const QString oldKey = oldName.trimmed().toLower();
+    if (!oldKey.isEmpty() && oldKey != parsed->name) {
+        skills.remove(oldKey);
+    }
     skills.insert(parsed->name, *parsed);
     m_runner.setSkills(skills);
-    saveConfig();
+    if (!saveConfig()) {
+        return "Could not save config.json";
+    }
     emit skillsChanged();
     emit installedAppsChanged();
-    setBanner("skill_attached");
-    return true;
+    setBanner(oldKey.isEmpty() ? "skill_attached" : "skill_updated");
+    return {};
 }
 
 bool Backend::detachSkill(const QString &name) {

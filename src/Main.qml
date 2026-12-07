@@ -19,10 +19,35 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0 = Activity feed, 1 = Shortcuts
+    // 0 = Activity feed, 1 = Shortcuts (Apps & Shortcuts Master-Detail)
     property int mode: 0
-    property string shortcutAppFilter: ""
-    readonly property bool typing: shortcutDialog.opened || skillDialog.opened || puckIpDialog.opened || nameDialog.opened
+    property string selectedProfileApp: ""
+    property string profileSearch: ""
+    readonly property bool typing: shortcutDialog.opened || skillDialog.opened || skillEditDialog.opened || puckIpDialog.opened || nameDialog.opened
+
+    function filteredProfiles() {
+        var list = backend.appProfiles
+        var q = profileSearch.trim().toLowerCase()
+        if (q === "") return list
+        var out = []
+        for (var i = 0; i < list.length; ++i) {
+            var p = list[i]
+            var hay = ((p.app || "") + " " + (p.skillName || "")).toLowerCase()
+            if (hay.indexOf(q) >= 0) out.push(p)
+        }
+        return out
+    }
+
+    function currentProfile() {
+        var list = backend.appProfiles
+        if (!list || list.length === 0) return null
+        if (selectedProfileApp !== "") {
+            for (var i = 0; i < list.length; ++i) {
+                if (list[i].app === selectedProfileApp) return list[i]
+            }
+        }
+        return list[0]
+    }
     readonly property color surfaceColor: theme.colors.lighter_background || theme.background
     readonly property color borderColor: theme.colors.selection || (theme.light ? "#cbd5e1" : "#2e3440")
     readonly property color mutedColor: theme.colors.muted || theme.colors.dark_foreground || theme.foreground
@@ -65,6 +90,7 @@ ApplicationWindow {
         if (code === "firewall_copied") return qsTr("UFW rule copied")
         if (code === "shortcut_saved") return qsTr("Shortcut saved")
         if (code === "skill_attached") return qsTr("Skill attached")
+        if (code === "skill_updated") return qsTr("Skill updated")
         if (code === "bridge_restarted") return qsTr("Bridge restarted")
         if (code === "name_saved") return qsTr("Machine name saved")
         return ""
@@ -547,268 +573,366 @@ ApplicationWindow {
                         }
                     }
 
-                    // Page 1: Attached App Skills + Configured Shortcuts
+                    // Page 1: Master-Detail Apps, Skills & Shortcuts (scales cleanly to 100+ apps)
                     Item {
-                        ColumnLayout {
-                            anchors.fill: parent
-                            anchors.margins: 20
-                            spacing: 14
+                        id: shortcutsPage
+                        readonly property var activeProf: {
+                            var _d = backend.appProfiles
+                            return win.currentProfile()
+                        }
 
-                            // Attached App Skills for SI Puck LLM
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: 0
+
+                            // Left Column: Searchable scrollable App Profiles list
                             Rectangle {
-                                Layout.fillWidth: true
-                                implicitHeight: skillsCol.implicitHeight + 20
-                                radius: theme.radius
+                                Layout.preferredWidth: 215
+                                Layout.fillHeight: true
                                 color: win.surfaceColor
-                                border.width: 1
-                                border.color: win.borderColor
 
                                 ColumnLayout {
-                                    id: skillsCol
                                     anchors.fill: parent
                                     anchors.margins: 12
-                                    spacing: 8
+                                    spacing: 10
 
-                                    RowLayout {
+                                    TextField {
+                                        id: appSearchField
+                                        objectName: "appSearchField"
                                         Layout.fillWidth: true
-                                        spacing: 8
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: qsTr("App Skills for Voice AI")
-                                            font.pixelSize: 12
-                                            font.bold: true
-                                            color: win.mutedColor
-                                        }
-
-                                        Label {
-                                            visible: backend.attachedSkills.length > 0
-                                            text: qsTr("%1 attached").arg(backend.attachedSkills.length)
-                                            font.pixelSize: 11
-                                            color: theme.accent
-                                        }
+                                        implicitHeight: 36
+                                        placeholderText: qsTr("Search apps...")
+                                        onTextChanged: win.profileSearch = text
                                     }
 
-                                    Label {
+                                    ListView {
+                                        id: appProfilesList
+                                        objectName: "appProfilesList"
                                         Layout.fillWidth: true
-                                        visible: backend.attachedSkills.length === 0
-                                        text: qsTr("Attach an app's SKILL.md (e.g. Uber TV / program-guide) so SI Puck's LLM can read its commands and run them by voice.")
-                                        font.pixelSize: 12
-                                        color: win.mutedColor
-                                        wrapMode: Text.Wrap
-                                    }
-
-                                    Repeater {
-                                        model: backend.attachedSkills
-                                        delegate: RowLayout {
+                                        Layout.fillHeight: true
+                                        clip: true
+                                        spacing: 4
+                                        model: {
+                                            var _d = backend.appProfiles
+                                            var _q = win.profileSearch
+                                            return win.filteredProfiles()
+                                        }
+                                        delegate: Rectangle {
                                             required property var modelData
-                                            Layout.fillWidth: true
-                                            spacing: 10
+                                            readonly property bool isSel: {
+                                                var cur = win.currentProfile()
+                                                return cur !== null && cur.app === modelData.app
+                                            }
+                                            width: ListView.view.width
+                                            height: profRow.implicitHeight + 16
+                                            radius: theme.radius
+                                            color: isSel ? theme.background : (profMouse.containsMouse ? win.borderColor : "transparent")
+                                            border.width: isSel ? 1 : 0
+                                            border.color: isSel ? theme.accent : "transparent"
+
+                                            MouseArea {
+                                                id: profMouse
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: win.selectedProfileApp = modelData.app
+                                            }
 
                                             ColumnLayout {
-                                                Layout.fillWidth: true
-                                                spacing: 1
+                                                id: profRow
+                                                anchors.fill: parent
+                                                anchors.margins: 8
+                                                spacing: 2
 
-                                                Label {
+                                                RowLayout {
                                                     Layout.fillWidth: true
-                                                    text: modelData.app + " · " + modelData.name
-                                                    font.pixelSize: 13
-                                                    font.bold: true
-                                                    elide: Text.ElideRight
+                                                    spacing: 6
+
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: modelData.app
+                                                        font.pixelSize: 13
+                                                        font.bold: isSel
+                                                        color: isSel ? theme.accent : theme.foreground
+                                                        elide: Text.ElideRight
+                                                    }
+
+                                                    Rectangle {
+                                                        visible: modelData.skillAttached
+                                                        width: 7
+                                                        height: 7
+                                                        radius: 4
+                                                        color: theme.accent
+                                                    }
                                                 }
 
                                                 Label {
                                                     Layout.fillWidth: true
-                                                    text: (modelData.prefixes !== "" ? modelData.prefixes + " · " : "")
-                                                          + qsTr("%1 commands").arg(modelData.commandCount)
+                                                    text: {
+                                                        var parts = []
+                                                        if (modelData.shortcutCount > 0)
+                                                            parts.push(modelData.shortcutCount === 1 ? qsTr("1 shortcut") : qsTr("%1 shortcuts").arg(modelData.shortcutCount))
+                                                        if (modelData.skillAttached)
+                                                            parts.push(qsTr("Skill (%1)").arg(modelData.skillCommands))
+                                                        else if (modelData.skillFound)
+                                                            parts.push(qsTr("Skill available"))
+                                                        return parts.length > 0 ? parts.join(" · ") : qsTr("No shortcuts")
+                                                    }
                                                     font.pixelSize: 11
                                                     color: win.mutedColor
                                                     elide: Text.ElideRight
                                                 }
                                             }
-
-                                            ActionButton {
-                                                text: qsTr("Detach")
-                                                subtle: true
-                                                implicitHeight: 28
-                                                onClicked: backend.detachSkill(modelData.name)
-                                            }
                                         }
                                     }
                                 }
                             }
 
-                            // Filter shortcuts by Application name
-                            Flow {
-                                Layout.fillWidth: true
-                                visible: backend.shortcutApps.length > 0
-                                spacing: 6
-
-                                ActionButton {
-                                    objectName: "scFilterAllBtn"
-                                    text: qsTr("All Apps")
-                                    implicitHeight: 28
-                                    leftPadding: 10
-                                    rightPadding: 10
-                                    primary: win.shortcutAppFilter === ""
-                                    subtle: win.shortcutAppFilter !== ""
-                                    onClicked: win.shortcutAppFilter = ""
-                                }
-
-                                Repeater {
-                                    model: backend.shortcutApps
-                                    delegate: ActionButton {
-                                        required property string modelData
-                                        text: modelData
-                                        implicitHeight: 28
-                                        leftPadding: 10
-                                        rightPadding: 10
-                                        primary: win.shortcutAppFilter === modelData
-                                        subtle: win.shortcutAppFilter !== modelData
-                                        onClicked: win.shortcutAppFilter = (win.shortcutAppFilter === modelData ? "" : modelData)
-                                    }
-                                }
+                            Rectangle {
+                                Layout.preferredWidth: 1
+                                Layout.fillHeight: true
+                                color: win.borderColor
+                                opacity: 0.7
                             }
 
+                            // Right Column: Selected App Detail (Skill + Shortcuts)
                             Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
 
-                                ListView {
-                                    id: shortcutsList
-                                    objectName: "shortcutsList"
+                                ColumnLayout {
+                                    id: detailCol
                                     anchors.fill: parent
-                                    clip: true
-                                    spacing: 12
-                                    model: {
-                                        var _deps = backend.shortcuts
-                                        var _sdeps = backend.attachedSkills
-                                        return backend.shortcutGroups(win.shortcutAppFilter)
+                                    anchors.margins: 20
+                                    spacing: 14
+                                    visible: shortcutsPage.activeProf !== null
+
+                                    // Selected App Header
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 10
+
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: shortcutsPage.activeProf ? shortcutsPage.activeProf.app : ""
+                                                font.pixelSize: 18
+                                                font.bold: true
+                                                elide: Text.ElideRight
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: {
+                                                    var p = shortcutsPage.activeProf
+                                                    if (!p) return ""
+                                                    var sc = p.shortcutCount === 1 ? qsTr("1 shortcut") : qsTr("%1 shortcuts").arg(p.shortcutCount)
+                                                    if (p.skillAttached) return sc + " · " + qsTr("Skill attached")
+                                                    if (p.skillFound) return sc + " · " + qsTr("Skill file found")
+                                                    return sc
+                                                }
+                                                font.pixelSize: 12
+                                                color: win.mutedColor
+                                            }
+                                        }
+
+                                        ActionButton {
+                                            text: qsTr("+ New Shortcut")
+                                            implicitHeight: 34
+                                            onClicked: if (shortcutsPage.activeProf) shortcutDialog.openForApp(shortcutsPage.activeProf.app)
+                                        }
                                     }
-                                    delegate: Rectangle {
-                                        required property var modelData
-                                        width: ListView.view.width
-                                        height: grpCol.implicitHeight + 20
+
+                                    // Per-App Skill Profile Card
+                                    Rectangle {
+                                        Layout.fillWidth: true
+                                        implicitHeight: appSkillCol.implicitHeight + 20
                                         radius: theme.radius
                                         color: win.surfaceColor
                                         border.width: 1
-                                        border.color: win.borderColor
+                                        border.color: (shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached) ? theme.accent : win.borderColor
 
                                         ColumnLayout {
-                                            id: grpCol
+                                            id: appSkillCol
                                             anchors.fill: parent
                                             anchors.margins: 12
-                                            spacing: 8
+                                            spacing: 6
 
                                             RowLayout {
                                                 Layout.fillWidth: true
                                                 spacing: 8
 
-                                                Label {
+                                                ColumnLayout {
                                                     Layout.fillWidth: true
-                                                    text: modelData.app
-                                                    font.bold: true
-                                                    font.pixelSize: 13
-                                                    color: theme.accent
-                                                    elide: Text.ElideRight
-                                                }
+                                                    spacing: 2
 
-                                                Label {
-                                                    text: qsTr("%1 shortcuts").arg(modelData.count)
-                                                    font.pixelSize: 11
-                                                    color: win.mutedColor
-                                                }
-
-                                                ActionButton {
-                                                    visible: modelData.skillFound && !modelData.skillAttached
-                                                    text: qsTr("+ Skill (%1)").arg(modelData.skillCommands)
-                                                    primary: true
-                                                    implicitHeight: 26
-                                                    leftPadding: 8
-                                                    rightPadding: 8
-                                                    onClicked: backend.attachSkill(modelData.skillPath, modelData.app)
-                                                }
-
-                                                Label {
-                                                    visible: modelData.skillAttached
-                                                    text: qsTr("Skill: %1").arg(modelData.skillName)
-                                                    font.pixelSize: 11
-                                                    font.bold: true
-                                                    color: theme.accent
-                                                }
-
-                                                ActionButton {
-                                                    visible: !modelData.skillFound && !modelData.skillAttached
-                                                    text: qsTr("No skill")
-                                                    subtle: true
-                                                    implicitHeight: 26
-                                                    leftPadding: 8
-                                                    rightPadding: 8
-                                                    onClicked: skillDialog.open()
-                                                }
-
-                                                ActionButton {
-                                                    text: qsTr("+ Add")
-                                                    subtle: true
-                                                    implicitHeight: 26
-                                                    leftPadding: 8
-                                                    rightPadding: 8
-                                                    onClicked: shortcutDialog.openForApp(modelData.app)
-                                                }
-                                            }
-
-                                            Repeater {
-                                                model: modelData.items
-                                                delegate: Rectangle {
-                                                    required property var modelData
-                                                    Layout.fillWidth: true
-                                                    implicitHeight: scRow.implicitHeight + 16
-                                                    radius: theme.radius
-                                                    color: theme.background
-                                                    border.width: 1
-                                                    border.color: win.borderColor
-
-                                                    RowLayout {
-                                                        id: scRow
-                                                        anchors.fill: parent
-                                                        anchors.margins: 10
-                                                        spacing: 10
-
-                                                        ColumnLayout {
-                                                            Layout.fillWidth: true
-                                                            spacing: 2
-
-                                                            Label {
-                                                                Layout.fillWidth: true
-                                                                text: modelData.name
-                                                                font.bold: true
-                                                                font.pixelSize: 14
-                                                                elide: Text.ElideRight
-                                                            }
-
-                                                            Label {
-                                                                Layout.fillWidth: true
-                                                                text: modelData.shortCommand
-                                                                font.pixelSize: 12
-                                                                color: win.mutedColor
-                                                                elide: Text.ElideRight
-                                                            }
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: {
+                                                            var p = shortcutsPage.activeProf
+                                                            if (!p) return ""
+                                                            if (p.skillAttached)
+                                                                return qsTr("Skill: %1").arg(p.skillName) + " · " + qsTr("%1 commands").arg(p.skillCommands)
+                                                            if (p.skillFound)
+                                                                return qsTr("Skill file found: %1").arg(p.skillName)
+                                                            return qsTr("No SKILL.md attached")
                                                         }
+                                                        font.pixelSize: 13
+                                                        font.bold: true
+                                                        color: (shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached) ? theme.accent : theme.foreground
+                                                        elide: Text.ElideRight
+                                                    }
 
-                                                        ActionButton {
-                                                            text: qsTr("Run")
-                                                            implicitHeight: 30
-                                                            onClicked: backend.runAction("shortcut", modelData.name)
+                                                    Label {
+                                                        Layout.fillWidth: true
+                                                        text: {
+                                                            var p = shortcutsPage.activeProf
+                                                            if (!p) return ""
+                                                            if (p.skillAttached)
+                                                                return p.skillPrefixes !== ""
+                                                                    ? qsTr("Allowed CLI: %1").arg(p.skillPrefixes)
+                                                                    : p.skillPath
+                                                            if (p.skillFound)
+                                                                return qsTr("%1 commands ready for Voice AI").arg(p.skillCommands)
+                                                            return qsTr("Attach a SKILL.md so SI Puck's LLM can run this app's CLI commands.")
                                                         }
-
-                                                        ActionButton {
-                                                            text: qsTr("Remove")
-                                                            subtle: true
-                                                            implicitHeight: 30
-                                                            onClicked: backend.removeShortcut(modelData.name)
-                                                        }
+                                                        font.pixelSize: 11
+                                                        color: win.mutedColor
+                                                        elide: Text.ElideRight
                                                     }
                                                 }
+
+                                                ActionButton {
+                                                    visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached)
+                                                    text: qsTr("Edit Skill")
+                                                    implicitHeight: 30
+                                                    onClicked: if (shortcutsPage.activeProf) skillEditDialog.openForProfile(shortcutsPage.activeProf)
+                                                }
+
+                                                ActionButton {
+                                                    visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached)
+                                                    text: qsTr("Detach")
+                                                    subtle: true
+                                                    implicitHeight: 30
+                                                    onClicked: if (shortcutsPage.activeProf) backend.detachSkill(shortcutsPage.activeProf.skillName)
+                                                }
+
+                                                ActionButton {
+                                                    visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillFound && !shortcutsPage.activeProf.skillAttached)
+                                                    text: qsTr("Attach Skill")
+                                                    primary: true
+                                                    implicitHeight: 30
+                                                    onClicked: if (shortcutsPage.activeProf) backend.attachSkill(shortcutsPage.activeProf.skillPath, shortcutsPage.activeProf.app)
+                                                }
+
+                                                ActionButton {
+                                                    visible: !!(shortcutsPage.activeProf && !shortcutsPage.activeProf.skillFound && !shortcutsPage.activeProf.skillAttached)
+                                                    text: qsTr("Attach Skill")
+                                                    subtle: true
+                                                    implicitHeight: 30
+                                                    onClicked: skillDialog.open()
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Shortcuts List for Selected App
+                                    Item {
+                                        Layout.fillWidth: true
+                                        Layout.fillHeight: true
+
+                                        ListView {
+                                            id: shortcutsList
+                                            objectName: "shortcutsList"
+                                            anchors.fill: parent
+                                            clip: true
+                                            spacing: 8
+                                            model: shortcutsPage.activeProf ? shortcutsPage.activeProf.shortcuts : []
+                                            delegate: Rectangle {
+                                                required property var modelData
+                                                width: ListView.view.width
+                                                height: scRow.implicitHeight + 18
+                                                radius: theme.radius
+                                                color: win.surfaceColor
+                                                border.width: 1
+                                                border.color: win.borderColor
+
+                                                RowLayout {
+                                                    id: scRow
+                                                    anchors.fill: parent
+                                                    anchors.margins: 10
+                                                    spacing: 8
+
+                                                    ColumnLayout {
+                                                        Layout.fillWidth: true
+                                                        spacing: 2
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            text: modelData.name
+                                                            font.bold: true
+                                                            font.pixelSize: 14
+                                                            elide: Text.ElideRight
+                                                        }
+
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            text: modelData.shortCommand
+                                                            font.pixelSize: 12
+                                                            color: win.mutedColor
+                                                            elide: Text.ElideRight
+                                                        }
+                                                    }
+
+                                                    ActionButton {
+                                                        text: qsTr("Run")
+                                                        implicitHeight: 30
+                                                        onClicked: backend.runAction("shortcut", modelData.name)
+                                                    }
+
+                                                    ActionButton {
+                                                        text: qsTr("Edit")
+                                                        subtle: true
+                                                        implicitHeight: 30
+                                                        onClicked: shortcutDialog.openForEdit(modelData)
+                                                    }
+
+                                                    ActionButton {
+                                                        text: qsTr("Remove")
+                                                        subtle: true
+                                                        implicitHeight: 30
+                                                        onClicked: backend.removeShortcut(modelData.name)
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        ColumnLayout {
+                                            anchors.centerIn: parent
+                                            width: Math.min(parent.width - 32, 340)
+                                            visible: shortcutsList.count === 0
+                                            spacing: 8
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                horizontalAlignment: Text.AlignHCenter
+                                                text: qsTr("No pinned shortcuts yet")
+                                                font.pixelSize: 14
+                                                font.bold: true
+                                            }
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                horizontalAlignment: Text.AlignHCenter
+                                                wrapMode: Text.Wrap
+                                                text: (shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached)
+                                                    ? qsTr("SI Puck can already run all %1 skill commands by voice, or click + New Shortcut / Edit Skill to pin one.").arg(shortcutsPage.activeProf.skillCommands)
+                                                    : qsTr("Click + New Shortcut or press N to add a keyboard shortcut or command for this app.")
+                                                font.pixelSize: 12
+                                                color: win.mutedColor
                                             }
                                         }
                                     }
@@ -816,8 +940,8 @@ ApplicationWindow {
 
                                 Label {
                                     anchors.centerIn: parent
-                                    visible: shortcutsList.count === 0
-                                    text: qsTr("Press N to add a shortcut")
+                                    visible: shortcutsPage.activeProf === null
+                                    text: qsTr("Press N to add a shortcut or K to attach a skill")
                                     color: win.mutedColor
                                 }
                             }
@@ -836,7 +960,7 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 20
-        title: qsTr("New Shortcut")
+        title: editingName !== "" ? qsTr("Edit Shortcut") : qsTr("New Shortcut")
         Material.roundedScale: theme.radius
         background: Rectangle {
             color: theme.background
@@ -844,9 +968,11 @@ ApplicationWindow {
             border.color: win.borderColor
             radius: theme.radius
         }
-        standardButtons: Dialog.Ok | Dialog.Cancel
 
         // 0 = Keyboard Shortcut, 1 = Command
+        property string editingName: ""
+        property var pendingEdit: null
+        property string errorText: ""
         property int scType: 0
         property int appIdx: 0
         property string selectedAppId: ""
@@ -957,20 +1083,64 @@ ApplicationWindow {
         }
 
         property string preselectAppName: ""
+        property string prefillName: ""
+        property string prefillCmd: ""
 
         function openForApp(appName) {
+            pendingEdit = null
             preselectAppName = appName || ""
+            prefillName = ""
+            prefillCmd = ""
             open()
         }
 
+        function openForPinCommand(appName, slug, cmd) {
+            pendingEdit = null
+            preselectAppName = appName || ""
+            prefillName = slug || ""
+            prefillCmd = cmd || ""
+            open()
+        }
+
+        function openForEdit(scItem) {
+            pendingEdit = scItem
+            preselectAppName = scItem ? (scItem.app || "") : ""
+            prefillName = ""
+            prefillCmd = ""
+            open()
+        }
+
+        function submit() {
+            errorText = ""
+            var err = backend.saveShortcut(
+                editingName,
+                scNameField.text,
+                scType === 0,
+                comboString(),
+                scCmdField.text,
+                selectedAppId
+            )
+            if (err !== "") {
+                errorText = err
+                return
+            }
+            if (selectedAppName !== "" && selectedAppId !== "") {
+                win.selectedProfileApp = selectedAppName.replace(" (Skill)", "")
+            }
+            close()
+        }
+
         onOpened: {
+            errorText = ""
+            recording = false
             var targetIdx = 0
             if (preselectAppName !== "") {
                 var apps = backend.installedApps
                 var needle = preselectAppName.toLowerCase()
                 for (var i = 0; i < apps.length; ++i) {
                     var nm = (apps[i].name || "").toLowerCase()
-                    if (nm === needle || nm === needle + " (skill)" || nm.indexOf(needle) === 0) {
+                    var idLow = (apps[i].id || "").toLowerCase()
+                    if (nm === needle || nm === needle + " (skill)" || idLow === needle || nm.indexOf(needle) === 0) {
                         targetIdx = i
                         break
                     }
@@ -979,24 +1149,58 @@ ApplicationWindow {
             }
             scAppCombo.currentIndex = targetIdx
             selectAppIndex(targetIdx)
-            modCtrl = true
-            modSuper = false
-            modAlt = false
-            modShift = false
-            keyToken = ""
-            recording = false
-            scNameField.text = ""
-            scKeyField.text = ""
-            scCmdField.text = ""
+
+            if (pendingEdit !== null) {
+                var item = pendingEdit
+                pendingEdit = null
+                editingName = item.name || ""
+                scNameField.text = item.name || ""
+                if (item.isHotkey) {
+                    scType = 0
+                    modCtrl = false
+                    modSuper = false
+                    modAlt = false
+                    modShift = false
+                    var parts = (item.combo || "").split("+")
+                    var k = ""
+                    for (var j = 0; j < parts.length; ++j) {
+                        var p = parts[j].trim()
+                        var low = p.toLowerCase()
+                        if (low === "ctrl") modCtrl = true
+                        else if (low === "super" || low === "meta" || low === "logo") modSuper = true
+                        else if (low === "alt") modAlt = true
+                        else if (low === "shift") modShift = true
+                        else k = p
+                    }
+                    scKeyField.text = k
+                    scCmdField.text = ""
+                } else {
+                    scType = 1
+                    scCmdField.text = item.rawCommand || ""
+                    scKeyField.text = ""
+                }
+            } else {
+                editingName = ""
+                modCtrl = true
+                modSuper = false
+                modAlt = false
+                modShift = false
+                keyToken = ""
+                scNameField.text = prefillName
+                scKeyField.text = ""
+                scCmdField.text = prefillCmd
+                if (prefillCmd !== "") {
+                    scType = 1
+                }
+                prefillName = ""
+                prefillCmd = ""
+            }
             scNameField.forceActiveFocus()
         }
-        onClosed: recording = false
-        onAccepted: {
-            if (scType === 0) {
-                backend.addHotkeyShortcut(scNameField.text, comboString(), selectedAppId)
-            } else {
-                backend.addShortcut(scNameField.text, scCmdField.text)
-            }
+        onClosed: {
+            recording = false
+            editingName = ""
+            errorText = ""
         }
 
         ColumnLayout {
@@ -1246,8 +1450,8 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 40
                         placeholderText: qsTr("Key (e.g. T, M, Enter, F5)")
-                        onTextChanged: shortcutDialog.keyToken = text.trim()
-                        onAccepted: shortcutDialog.accept()
+                        onTextChanged: { shortcutDialog.keyToken = text.trim(); shortcutDialog.errorText = "" }
+                        onAccepted: shortcutDialog.submit()
                     }
 
                     ActionButton {
@@ -1325,7 +1529,282 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     implicitHeight: 40
                     placeholderText: qsTr("Command (e.g. omarchy launch terminal)")
-                    onAccepted: shortcutDialog.accept()
+                    onTextChanged: shortcutDialog.errorText = ""
+                    onAccepted: shortcutDialog.submit()
+                }
+            }
+
+            Label {
+                objectName: "scErrorLabel"
+                Layout.fillWidth: true
+                visible: shortcutDialog.errorText !== ""
+                text: shortcutDialog.errorText
+                font.pixelSize: 12
+                color: theme.colors.red || theme.accent
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 8
+
+                Item { Layout.fillWidth: true }
+
+                ActionButton {
+                    text: qsTr("Cancel")
+                    subtle: true
+                    implicitHeight: 36
+                    onClicked: shortcutDialog.close()
+                }
+
+                ActionButton {
+                    objectName: "scSaveBtn"
+                    text: shortcutDialog.editingName !== "" ? qsTr("Save Changes") : qsTr("Save Shortcut")
+                    primary: true
+                    implicitHeight: 36
+                    onClicked: shortcutDialog.submit()
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: skillEditDialog
+        objectName: "skillEditDialog"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(580, win.width - 48)
+        modal: true
+        focus: true
+        padding: 20
+        title: qsTr("Edit Skill")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.width: 1
+            border.color: win.borderColor
+            radius: theme.radius
+        }
+
+        property string skillOrigName: ""
+        property string skillErrText: ""
+        property string cmdSearch: ""
+        property var allCommands: []
+
+        function openForProfile(prof) {
+            skillOrigName = prof.skillName || ""
+            skillErrText = ""
+            cmdSearch = ""
+            skillAppField.text = prof.app || ""
+            skillPathField.text = prof.skillPath || ""
+            skillPrefixesField.text = prof.skillPrefixes || ""
+            skillCmdFilter.text = ""
+            allCommands = prof.skillCommandList || []
+            open()
+        }
+
+        function filteredCommands() {
+            var q = cmdSearch.trim().toLowerCase()
+            if (q === "") return allCommands
+            var out = []
+            for (var i = 0; i < allCommands.length; ++i) {
+                var c = allCommands[i]
+                if ((c.cmd || "").toLowerCase().indexOf(q) >= 0
+                    || (c.desc || "").toLowerCase().indexOf(q) >= 0) {
+                    out.push(c)
+                }
+            }
+            return out
+        }
+
+        function saveSkill() {
+            skillErrText = ""
+            var err = backend.updateSkill(
+                skillOrigName,
+                skillPathField.text,
+                skillAppField.text,
+                skillPrefixesField.text
+            )
+            if (err !== "") {
+                skillErrText = err
+                return
+            }
+            win.selectedProfileApp = skillAppField.text.trim()
+            close()
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("App name"); font.pixelSize: 12; color: win.mutedColor }
+                    TextField {
+                        id: skillAppField
+                        objectName: "skillAppField"
+                        Layout.fillWidth: true
+                        implicitHeight: 38
+                    }
+                }
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Label { text: qsTr("Allowed CLI prefixes"); font.pixelSize: 12; color: win.mutedColor }
+                    TextField {
+                        id: skillPrefixesField
+                        objectName: "skillPrefixesField"
+                        Layout.fillWidth: true
+                        implicitHeight: 38
+                        placeholderText: qsTr("e.g. omarchy-shell uber-notebook")
+                    }
+                }
+            }
+
+            Label { text: qsTr("SKILL.md file path"); font.pixelSize: 12; color: win.mutedColor }
+            TextField {
+                id: skillPathField
+                objectName: "skillPathField"
+                Layout.fillWidth: true
+                implicitHeight: 38
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Parsed commands (%1)").arg(skillEditDialog.allCommands.length)
+                    font.pixelSize: 12
+                    color: win.mutedColor
+                }
+                TextField {
+                    id: skillCmdFilter
+                    Layout.preferredWidth: 210
+                    implicitHeight: 32
+                    placeholderText: qsTr("Filter commands...")
+                    onTextChanged: skillEditDialog.cmdSearch = text
+                }
+            }
+
+            ListView {
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(200, Math.max(76, contentHeight))
+                clip: true
+                spacing: 5
+                model: {
+                    var _q = skillEditDialog.cmdSearch
+                    var _a = skillEditDialog.allCommands
+                    return skillEditDialog.filteredCommands()
+                }
+                delegate: Rectangle {
+                    required property var modelData
+                    readonly property bool hasArgs: (modelData.cmd || "").indexOf("<") >= 0 || (modelData.cmd || "").indexOf("[") >= 0
+                    width: ListView.view.width
+                    height: cmdRow.implicitHeight + 12
+                    radius: theme.radius
+                    color: win.surfaceColor
+                    border.width: 1
+                    border.color: win.borderColor
+
+                    RowLayout {
+                        id: cmdRow
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 8
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 1
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.cmd
+                                font.pixelSize: 12
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+                            Label {
+                                Layout.fillWidth: true
+                                visible: (modelData.desc || "") !== ""
+                                text: modelData.desc
+                                font.pixelSize: 11
+                                color: win.mutedColor
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        ActionButton {
+                            text: qsTr("Pin")
+                            subtle: true
+                            implicitHeight: 26
+                            leftPadding: 8
+                            rightPadding: 8
+                            onClicked: {
+                                var toks = (modelData.cmd || "").split(" ")
+                                var slug = toks.length > 0 ? toks[toks.length - 1] : skillEditDialog.skillOrigName
+                                skillEditDialog.close()
+                                shortcutDialog.openForPinCommand(skillAppField.text, slug, modelData.cmd)
+                            }
+                        }
+
+                        ActionButton {
+                            visible: !hasArgs
+                            text: qsTr("Run")
+                            implicitHeight: 26
+                            leftPadding: 8
+                            rightPadding: 8
+                            onClicked: backend.runAction("skill", "run " + skillEditDialog.skillOrigName + " " + modelData.cmd)
+                        }
+                    }
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: skillEditDialog.skillErrText !== ""
+                text: skillEditDialog.skillErrText
+                font.pixelSize: 12
+                color: theme.colors.red || theme.accent
+                wrapMode: Text.Wrap
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                Layout.topMargin: 4
+                spacing: 8
+
+                ActionButton {
+                    text: qsTr("Detach")
+                    subtle: true
+                    implicitHeight: 36
+                    onClicked: {
+                        backend.detachSkill(skillEditDialog.skillOrigName)
+                        skillEditDialog.close()
+                    }
+                }
+
+                Item { Layout.fillWidth: true }
+
+                ActionButton {
+                    text: qsTr("Cancel")
+                    subtle: true
+                    implicitHeight: 36
+                    onClicked: skillEditDialog.close()
+                }
+
+                ActionButton {
+                    text: qsTr("Save Skill")
+                    primary: true
+                    implicitHeight: 36
+                    onClicked: skillEditDialog.saveSkill()
                 }
             }
         }
@@ -1420,8 +1899,8 @@ ApplicationWindow {
                             onClicked: {
                                 if (modelData.attached) {
                                     backend.detachSkill(modelData.name)
-                                } else {
-                                    backend.attachSkill(modelData.path, modelData.app)
+                                } else if (backend.attachSkill(modelData.path, modelData.app)) {
+                                    win.selectedProfileApp = modelData.app
                                 }
                             }
                         }
