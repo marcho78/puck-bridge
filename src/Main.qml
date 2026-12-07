@@ -65,17 +65,23 @@ ApplicationWindow {
     }
 
     // Material 3 / macOS Button hierarchy: primary (filled), tonal (soft accent), secondary (outlined/filled), subtle (ghost)
-    component ActionButton: Button {
+    component ActionButton: AbstractButton {
         id: ctrl
         property bool primary: false
         property bool tonal: false
         property bool subtle: false
         property bool danger: false
         implicitHeight: 34
+        topInset: 0
+        bottomInset: 0
+        leftInset: 0
+        rightInset: 0
+        topPadding: 0
+        bottomPadding: 0
         leftPadding: 14
         rightPadding: 14
+        hoverEnabled: true
         focusPolicy: Qt.NoFocus
-        Material.roundedScale: win.ctrlRadius
         background: Rectangle {
             radius: win.ctrlRadius
             color: ctrl.primary
@@ -105,14 +111,21 @@ ApplicationWindow {
     }
 
     // Clean Navigation Rail Item (Material 3 Drawer / macOS Sidebar)
-    component NavItem: Button {
+    component NavItem: AbstractButton {
         id: navBtn
         property bool active: false
         property string badge: ""
         Layout.fillWidth: true
         implicitHeight: 38
+        topInset: 0
+        bottomInset: 0
+        leftInset: 0
+        rightInset: 0
+        topPadding: 0
+        bottomPadding: 0
         leftPadding: 12
         rightPadding: 10
+        hoverEnabled: true
         focusPolicy: Qt.NoFocus
         background: Rectangle {
             radius: win.ctrlRadius
@@ -122,14 +135,17 @@ ApplicationWindow {
             spacing: 8
             Label {
                 Layout.fillWidth: true
+                Layout.alignment: Qt.AlignVCenter
                 text: navBtn.text
                 font.pixelSize: 13
                 font.weight: navBtn.active ? Font.DemiBold : Font.Medium
                 color: navBtn.active ? theme.accent : theme.foreground
+                verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
             }
             Rectangle {
                 visible: navBtn.badge !== ""
+                Layout.alignment: Qt.AlignVCenter
                 implicitWidth: Math.max(22, badgeLbl.implicitWidth + 10)
                 implicitHeight: 20
                 radius: 10
@@ -1554,12 +1570,19 @@ ApplicationWindow {
 
                 Repeater {
                     model: shortcutDialog.appPresets
-                    delegate: Button {
+                    delegate: AbstractButton {
                         id: presetBtn
                         required property var modelData
                         implicitHeight: 30
+                        topInset: 0
+                        bottomInset: 0
+                        leftInset: 0
+                        rightInset: 0
+                        topPadding: 0
+                        bottomPadding: 0
                         leftPadding: 10
                         rightPadding: 10
+                        hoverEnabled: true
                         focusPolicy: Qt.NoFocus
                         onClicked: shortcutDialog.applyPreset(modelData)
                         background: Rectangle {
