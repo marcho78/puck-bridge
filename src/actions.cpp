@@ -266,11 +266,11 @@ void ActionRunner::handleWorkspace(const QString &arg, Callback done) {
     bool okNum = false;
     const int num = a.toInt(&okNum);
     if (a == "next" || a == "+1" || a == "right") {
-        target = "e+1";
+        target = "r+1";
     } else if (a == "prev" || a == "previous" || a == "-1" || a == "left") {
-        target = "e-1";
+        target = "r-1";
     } else if (a == "last" || a == "back") {
-        target = "previous";
+        target = "previous_per_monitor";
     } else if (a == "empty") {
         target = "empty";
     } else if (okNum && num >= 1 && num <= 20) {
@@ -280,10 +280,11 @@ void ActionRunner::handleWorkspace(const QString &arg, Callback done) {
         return;
     }
 
-    runCommand({"hyprctl", "dispatch", "workspace", target}, {}, false, 3000,
-               [this, a, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                   finish(rc == 0 ? makeOk("workspace", "Switched to workspace " + a)
-                                  : makeErr("workspace", err.isEmpty() ? "hyprctl failed" : err),
+    const QString expr = QString("hl.dsp.focus({ workspace = \"%1\" })").arg(target);
+    runCommand({"hyprctl", "dispatch", expr}, {}, false, 3000,
+               [this, a, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
+                   const QString detail = !err.isEmpty() ? err : (!out.isEmpty() ? out : QString("hyprctl failed"));
+                   finish(rc == 0 ? makeOk("workspace", "Switched to workspace " + a) : makeErr("workspace", detail),
                           std::move(done));
                });
 }
@@ -319,28 +320,28 @@ void ActionRunner::handleWindow(const QString &arg, Callback done) {
         return;
     }
     if (low == "close" || low == "kill") {
-        runCommand({"hyprctl", "dispatch", "killactive"}, {}, false, 3000,
-                   [this, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                       finish(rc == 0 ? makeOk("window", "Closed active window")
-                                      : makeErr("window", err.isEmpty() ? "close failed" : err),
+        runCommand({"hyprctl", "dispatch", "hl.dsp.window.close()"}, {}, false, 3000,
+                   [this, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
+                       const QString detail = !err.isEmpty() ? err : (!out.isEmpty() ? out : QString("close failed"));
+                       finish(rc == 0 ? makeOk("window", "Closed active window") : makeErr("window", detail),
                               std::move(done));
                    });
         return;
     }
     if (low == "fullscreen" || low == "full" || low == "fs") {
-        runCommand({"hyprctl", "dispatch", "fullscreen", "0"}, {}, false, 3000,
-                   [this, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                       finish(rc == 0 ? makeOk("window", "Toggled fullscreen")
-                                      : makeErr("window", err.isEmpty() ? "fullscreen failed" : err),
+        runCommand({"hyprctl", "dispatch", "hl.dsp.window.fullscreen({ mode = \"fullscreen\" })"}, {}, false, 3000,
+                   [this, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
+                       const QString detail = !err.isEmpty() ? err : (!out.isEmpty() ? out : QString("fullscreen failed"));
+                       finish(rc == 0 ? makeOk("window", "Toggled fullscreen") : makeErr("window", detail),
                               std::move(done));
                    });
         return;
     }
     if (low == "float" || low == "floating" || low == "tile") {
-        runCommand({"hyprctl", "dispatch", "togglefloating"}, {}, false, 3000,
-                   [this, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                       finish(rc == 0 ? makeOk("window", "Toggled floating")
-                                      : makeErr("window", err.isEmpty() ? "togglefloating failed" : err),
+        runCommand({"hyprctl", "dispatch", "hl.dsp.window.float({ action = \"toggle\" })"}, {}, false, 3000,
+                   [this, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
+                       const QString detail = !err.isEmpty() ? err : (!out.isEmpty() ? out : QString("togglefloating failed"));
+                       finish(rc == 0 ? makeOk("window", "Toggled floating") : makeErr("window", detail),
                               std::move(done));
                    });
         return;
@@ -353,10 +354,12 @@ void ActionRunner::handleWindow(const QString &arg, Callback done) {
             finish(makeErr("window", "Invalid workspace number for move"), std::move(done));
             return;
         }
-        runCommand({"hyprctl", "dispatch", "movetoworkspace", QString::number(n)}, {}, false, 3000,
-                   [this, n, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
+        const QString expr = QString("hl.dsp.window.move({ workspace = \"%1\", follow = true })").arg(n);
+        runCommand({"hyprctl", "dispatch", expr}, {}, false, 3000,
+                   [this, n, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
+                       const QString detail = !err.isEmpty() ? err : (!out.isEmpty() ? out : QString("move failed"));
                        finish(rc == 0 ? makeOk("window", QString("Moved active window to workspace %1").arg(n))
-                                      : makeErr("window", err.isEmpty() ? "move failed" : err),
+                                      : makeErr("window", detail),
                               std::move(done));
                    });
         return;
@@ -373,20 +376,25 @@ void ActionRunner::handleWindow(const QString &arg, Callback done) {
                            finish(makeErr("window", err.isEmpty() ? "hyprctl failed" : err), std::move(done));
                            return;
                        }
+                       static const QRegularExpression addrRe("^0x[0-9a-fA-F]{1,20}$");
                        const QString needle = query.toLower();
                        for (const auto &v : QJsonDocument::fromJson(out.toUtf8()).array()) {
                            const auto c = v.toObject();
                            const QString hay = (c.value("class").toString() + " " + c.value("title").toString()).toLower();
                            const QString addr = c.value("address").toString();
-                           if (hay.contains(needle) && !addr.isEmpty()) {
+                           if (hay.contains(needle) && addrRe.match(addr).hasMatch()) {
                                const QString label = c.value("class").toString().isEmpty()
                                    ? c.value("title").toString()
                                    : c.value("class").toString();
-                               runCommand({"hyprctl", "dispatch", "focuswindow", "address:" + addr}, {}, false, 3000,
-                                          [this, label, done = std::move(done)](int rc2, const QString &,
+                               const QString expr = QString("hl.dsp.focus({ window = \"address:%1\" })").arg(addr);
+                               runCommand({"hyprctl", "dispatch", expr}, {}, false, 3000,
+                                          [this, label, done = std::move(done)](int rc2, const QString &out2,
                                                                                 const QString &err2) mutable {
+                                              const QString detail = !err2.isEmpty()
+                                                  ? err2
+                                                  : (!out2.isEmpty() ? out2 : QString("focus failed"));
                                               finish(rc2 == 0 ? makeOk("window", "Focused " + label)
-                                                              : makeErr("window", err2.isEmpty() ? "focus failed" : err2),
+                                                              : makeErr("window", detail),
                                                      std::move(done));
                                           });
                                return;

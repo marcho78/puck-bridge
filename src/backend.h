@@ -105,6 +105,8 @@ private:
     QString m_hyprlandEventsPath;
     QString m_host = "0.0.0.0";
     int m_port = 8765;
+    QString m_bindHost;
+    int m_bindPort = -1;
     QString m_secret;
     QString m_lanIp;
     QString m_puckIp;

@@ -302,8 +302,14 @@ DesktopContext Backend::currentContext() const {
 }
 
 bool Backend::startServer(const QString &hostOverride, int portOverride) {
-    const QString h = hostOverride.isEmpty() ? m_host : hostOverride;
-    const int p = portOverride >= 0 ? portOverride : m_port;
+    if (!hostOverride.isEmpty()) {
+        m_bindHost = hostOverride;
+    }
+    if (portOverride >= 0) {
+        m_bindPort = portOverride;
+    }
+    const QString h = !m_bindHost.isEmpty() ? m_bindHost : m_host;
+    const int p = m_bindPort >= 0 ? m_bindPort : m_port;
     QHostAddress addr(h);
     if (addr.isNull()) {
         addr = QHostAddress::AnyIPv4;

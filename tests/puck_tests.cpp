@@ -262,7 +262,7 @@ private slots:
         ActionResult goodWs;
         runner.dispatch("workspace", "next", {}, [&](ActionResult r) { goodWs = r; });
         QVERIFY(goodWs.ok);
-        QCOMPARE(lastArgv, QStringList({"hyprctl", "dispatch", "workspace", "e+1"}));
+        QCOMPARE(lastArgv, QStringList({"hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"r+1\" })"}));
 
         ActionResult blockedShutdown;
         runner.dispatch("shutdown", "", {}, [&](ActionResult r) { blockedShutdown = r; });
