@@ -1,0 +1,509 @@
+#include "backend.h"
+
+#include <QClipboard>
+#include <QDateTime>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkInterface>
+#include <QProcess>
+#include <QRandomGenerator>
+#include <QRegularExpression>
+#include <QSaveFile>
+#include <QStandardPaths>
+
+#include "theme.h"
+
+namespace {
+
+QStringList defaultCidrs() {
+    return {"192.168.0.0/16", "10.0.0.0/8", "172.16.0.0/12", "127.0.0.1/8", "::1/128"};
+}
+
+QMap<QString, QStringList> defaultShortcuts() {
+    return {
+        {"focus", {"omarchy", "toggle", "notification", "silencing"}},
+        {"bg_next", {"omarchy", "theme", "bg", "next"}},
+        {"terminal", {"omarchy", "launch", "terminal"}},
+        {"browser", {"omarchy", "launch", "browser"}},
+    };
+}
+
+} // namespace
+
+Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlandEvents, bool autoStart,
+                 QObject *parent)
+    : QObject(parent),
+      m_theme(theme),
+      m_configPath(configPath.isEmpty() ? defaultConfigPath() : configPath),
+      m_hyprlandEventsPath(hyprlandEvents.isNull() ? defaultHyprlandEventsPath() : hyprlandEvents),
+      m_lanIp(detectLanIp()),
+      m_allowedCidrs(defaultCidrs()),
+      m_deckDefault(ActionRunner::defaultDeckTiles()),
+      m_deckContexts(ActionRunner::defaultDeckContexts()),
+      m_runner(this),
+      m_server(
+          &m_runner,
+          [this]() { return currentContext(); },
+          [this]() { return ActionRunner::buildDeckJson(currentContext(), m_deckDefault, m_deckContexts); },
+          this) {
+    m_bannerTimer.setSingleShot(true);
+    connect(&m_bannerTimer, &QTimer::timeout, this, [this]() {
+        m_banner.clear();
+        emit bannerChanged();
+    });
+
+    connect(&m_server, &BridgeServer::runningChanged, this, &Backend::runningChanged);
+    connect(&m_server, &BridgeServer::requestLogged, this,
+            [this](const QString &ip, const QString &action, const QString &arg, bool ok, const QString &message) {
+                recordActivity(ip, action, arg, ok, message);
+            });
+
+    loadConfig();
+    m_server.setSecret(m_secret);
+    m_server.setAllowedCidrs(m_allowedCidrs);
+
+    connect(&m_hyprSocket, &QLocalSocket::readyRead, this, [this]() {
+        m_hyprBuffer.append(m_hyprSocket.readAll());
+        while (true) {
+            const qsizetype nl = m_hyprBuffer.indexOf('\n');
+            if (nl < 0) {
+                break;
+            }
+            const QString line = QString::fromUtf8(m_hyprBuffer.left(nl)).trimmed();
+            m_hyprBuffer.remove(0, nl + 1);
+            if (!line.isEmpty()) {
+                handleHyprlandLine(line);
+            }
+        }
+    });
+    m_hyprReconnect.setSingleShot(true);
+    connect(&m_hyprReconnect, &QTimer::timeout, this, &Backend::connectHyprlandEvents);
+    connect(&m_hyprSocket, &QLocalSocket::disconnected, this, [this]() {
+        if (!m_hyprlandEventsPath.isEmpty()) {
+            m_hyprReconnect.start(3000);
+        }
+    });
+    connect(&m_hyprSocket, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError) {
+        if (!m_hyprlandEventsPath.isEmpty()) {
+            m_hyprReconnect.start(3000);
+        }
+    });
+    if (!m_hyprlandEventsPath.isEmpty()) {
+        connectHyprlandEvents();
+    }
+
+    if (autoStart) {
+        startServer();
+    }
+}
+
+Backend::~Backend() {
+    m_hyprReconnect.stop();
+    m_hyprSocket.abort();
+    m_server.stop();
+}
+
+QString Backend::defaultConfigPath() {
+    const QString env = qEnvironmentVariable("PUCK_CONFIG");
+    if (!env.isEmpty()) {
+        return env;
+    }
+    return QStandardPaths::writableLocation(QStandardPaths::ConfigLocation) + "/puck/config.json";
+}
+
+QString Backend::defaultHyprlandEventsPath() {
+    const QString sig = qEnvironmentVariable("HYPRLAND_INSTANCE_SIGNATURE");
+    const QString runtime = qEnvironmentVariable("XDG_RUNTIME_DIR");
+    if (sig.isEmpty() || runtime.isEmpty()) {
+        return {};
+    }
+    return runtime + "/hypr/" + sig + "/.socket2.sock";
+}
+
+QString Backend::generateSecret() {
+    QByteArray raw(24, '\0');
+    auto *rng = QRandomGenerator::system();
+    for (int i = 0; i < raw.size(); i += 4) {
+        const quint32 word = rng->generate();
+        raw[i] = static_cast<char>(word & 0xFF);
+        raw[i + 1] = static_cast<char>((word >> 8) & 0xFF);
+        raw[i + 2] = static_cast<char>((word >> 16) & 0xFF);
+        raw[i + 3] = static_cast<char>((word >> 24) & 0xFF);
+    }
+    return QString::fromLatin1(raw.toBase64(QByteArray::Base64UrlEncoding | QByteArray::OmitTrailingEquals));
+}
+
+QString Backend::detectLanIp() {
+    const auto interfaces = QNetworkInterface::allInterfaces();
+    for (const QNetworkInterface &iface : interfaces) {
+        const auto flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning)
+            || flags.testFlag(QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        const QString name = iface.name().toLower();
+        if (name.startsWith("docker") || name.startsWith("br-") || name.startsWith("veth") || name.startsWith("virbr")) {
+            continue;
+        }
+        for (const QNetworkAddressEntry &entry : iface.addressEntries()) {
+            const QHostAddress ip = entry.ip();
+            if (ip.protocol() == QAbstractSocket::IPv4Protocol && !ip.isLoopback()) {
+                return ip.toString();
+            }
+        }
+    }
+    return "127.0.0.1";
+}
+
+QString Backend::bridgeUrl() const {
+    return QString("http://%1:%2/action").arg(m_lanIp).arg(port());
+}
+
+QString Backend::maskedSecret() const {
+    if (m_secret.size() <= 8) {
+        return QString(m_secret.size(), QChar(0x2022));
+    }
+    return m_secret.left(4) + "••••••••" + m_secret.right(4);
+}
+
+QVariantList Backend::shortcuts() const {
+    QVariantList list;
+    const auto map = m_runner.shortcuts();
+    for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+        QVariantMap item;
+        item["name"] = it.key();
+        item["command"] = it.value().join(' ');
+        list.append(item);
+    }
+    return list;
+}
+
+void Backend::loadConfig() {
+    QFile file(m_configPath);
+    if (!file.exists()) {
+        m_secret = generateSecret();
+        m_runner.setShortcuts(defaultShortcuts());
+        saveConfig();
+        return;
+    }
+    if (!file.open(QIODevice::ReadOnly)) {
+        m_secret = generateSecret();
+        m_runner.setShortcuts(defaultShortcuts());
+        return;
+    }
+    const QJsonObject root = QJsonDocument::fromJson(file.readAll()).object();
+    if (const QString h = root.value("host").toString().trimmed(); !h.isEmpty()) {
+        m_host = h;
+    }
+    if (const int p = root.value("port").toInt(0); p >= 0 && p <= 65535) {
+        m_port = p;
+    }
+    m_secret = root.value("secret").toString().trimmed();
+    if (m_secret.isEmpty()) {
+        m_secret = generateSecret();
+    }
+    m_puckIp = root.value("puck_ip").toString().trimmed();
+    m_runner.setAllowDestructive(root.value("allow_destructive").toBool(false));
+    m_runner.setNotifyOnAction(root.value("notify_on_action").toBool(false));
+
+    if (root.contains("allowed_cidrs") && root.value("allowed_cidrs").isArray()) {
+        QStringList cidrs;
+        for (const auto &v : root.value("allowed_cidrs").toArray()) {
+            const QString s = v.toString().trimmed();
+            if (!s.isEmpty()) {
+                cidrs << s;
+            }
+        }
+        m_allowedCidrs = cidrs;
+    }
+
+    if (root.contains("shortcuts") && root.value("shortcuts").isObject()) {
+        QMap<QString, QStringList> map;
+        const auto scObj = root.value("shortcuts").toObject();
+        for (auto it = scObj.constBegin(); it != scObj.constEnd(); ++it) {
+            QStringList argv;
+            for (const auto &tok : it.value().toArray()) {
+                argv << tok.toString();
+            }
+            if (!it.key().trimmed().isEmpty() && !argv.isEmpty()) {
+                map.insert(it.key().trimmed().toLower(), argv);
+            }
+        }
+        m_runner.setShortcuts(map);
+    } else {
+        m_runner.setShortcuts(defaultShortcuts());
+    }
+}
+
+bool Backend::saveConfig() {
+    const QFileInfo info(m_configPath);
+    QDir().mkpath(info.absolutePath());
+
+    QJsonObject root;
+    root["host"] = m_host;
+    root["port"] = m_port;
+    root["secret"] = m_secret;
+    root["puck_ip"] = m_puckIp;
+    root["allow_destructive"] = m_runner.allowDestructive();
+    root["notify_on_action"] = m_runner.notifyOnAction();
+    root["allowed_cidrs"] = QJsonArray::fromStringList(m_allowedCidrs);
+
+    QJsonObject scObj;
+    const auto map = m_runner.shortcuts();
+    for (auto it = map.constBegin(); it != map.constEnd(); ++it) {
+        scObj[it.key()] = QJsonArray::fromStringList(it.value());
+    }
+    root["shortcuts"] = scObj;
+
+    // Atomic save via QSaveFile so a failed write never truncates config.json.
+    QSaveFile out(m_configPath);
+    out.setDirectWriteFallback(false);
+    if (!out.open(QIODevice::WriteOnly)) {
+        return false;
+    }
+    const QByteArray payload = QJsonDocument(root).toJson(QJsonDocument::Indented);
+    if (out.write(payload) != payload.size()) {
+        out.cancelWriting();
+        return false;
+    }
+    if (!out.commit()) {
+        return false;
+    }
+    QFile::setPermissions(m_configPath, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+    return true;
+}
+
+DesktopContext Backend::currentContext() const {
+    DesktopContext ctx;
+    ctx.windowClass = m_activeWindowClass;
+    ctx.windowTitle = m_activeWindowTitle;
+    ctx.workspace = m_activeWorkspace;
+    if (m_theme) {
+        ctx.themeName = m_theme->light() ? "light" : "dark";
+        QJsonObject colors;
+        colors["accent"] = m_theme->accent().name();
+        colors["background"] = m_theme->background().name();
+        colors["foreground"] = m_theme->foreground().name();
+        const auto all = m_theme->colors();
+        for (const char *rawKey : {"red", "green", "blue", "yellow", "selection", "muted"}) {
+            const QString k = QString::fromLatin1(rawKey);
+            if (all.contains(k)) {
+                colors[k] = all.value(k).value<QColor>().name();
+            }
+        }
+        ctx.themeColors = colors;
+    }
+    return ctx;
+}
+
+bool Backend::startServer(const QString &hostOverride, int portOverride) {
+    const QString h = hostOverride.isEmpty() ? m_host : hostOverride;
+    const int p = portOverride >= 0 ? portOverride : m_port;
+    QHostAddress addr(h);
+    if (addr.isNull()) {
+        addr = QHostAddress::AnyIPv4;
+    }
+    QString err;
+    if (!m_server.start(addr, static_cast<quint16>(p), &err)) {
+        m_statusError = err;
+        emit statusErrorChanged();
+        return false;
+    }
+    if (!m_statusError.isEmpty()) {
+        m_statusError.clear();
+        emit statusErrorChanged();
+    }
+    emit configChanged();
+    return true;
+}
+
+void Backend::stopServer() {
+    m_server.stop();
+}
+
+void Backend::toggleServer() {
+    if (running()) {
+        stopServer();
+    } else {
+        startServer();
+    }
+}
+
+void Backend::rotateSecret() {
+    m_secret = generateSecret();
+    m_server.setSecret(m_secret);
+    saveConfig();
+    emit configChanged();
+    setBanner("secret_rotated");
+}
+
+void Backend::copyUrl() {
+    if (auto *cb = QGuiApplication::clipboard()) {
+        cb->setText(bridgeUrl());
+    }
+    setBanner("url_copied");
+}
+
+void Backend::copySecret() {
+    if (auto *cb = QGuiApplication::clipboard()) {
+        cb->setText(m_secret);
+    }
+    setBanner("secret_copied");
+}
+
+void Backend::copyFirewallRule() {
+    const QString cmd = QString("sudo ufw allow from 192.168.0.0/16 to any port %1 proto tcp comment 'Puck OS bridge'")
+                            .arg(port());
+    if (auto *cb = QGuiApplication::clipboard()) {
+        cb->setText(cmd);
+    }
+    setBanner("firewall_copied");
+}
+
+void Backend::runAction(const QString &action, const QString &arg) {
+    m_runner.dispatch(action, arg, currentContext(), [this, action, arg](const ActionResult &res) {
+        recordActivity("local", action, arg, res.ok, res.message);
+    });
+}
+
+bool Backend::addShortcut(const QString &name, const QString &commandLine) {
+    const QString key = name.trimmed().toLower();
+    static const QRegularExpression nameRe("^[a-z0-9_-]{1,32}$");
+    if (!nameRe.match(key).hasMatch()) {
+        return false;
+    }
+    const QStringList argv = QProcess::splitCommand(commandLine.trimmed());
+    if (argv.isEmpty()) {
+        return false;
+    }
+    auto map = m_runner.shortcuts();
+    map.insert(key, argv);
+    m_runner.setShortcuts(map);
+    saveConfig();
+    emit shortcutsChanged();
+    setBanner("shortcut_saved");
+    return true;
+}
+
+bool Backend::removeShortcut(const QString &name) {
+    const QString key = name.trimmed().toLower();
+    auto map = m_runner.shortcuts();
+    if (!map.remove(key)) {
+        return false;
+    }
+    m_runner.setShortcuts(map);
+    saveConfig();
+    emit shortcutsChanged();
+    return true;
+}
+
+void Backend::clearActivity() {
+    if (m_activity.isEmpty()) {
+        return;
+    }
+    m_activity.clear();
+    emit activityChanged();
+}
+
+void Backend::setPuckIp(const QString &ip) {
+    const QString cleaned = ip.trimmed();
+    if (cleaned == m_puckIp) {
+        return;
+    }
+    m_puckIp = cleaned;
+    saveConfig();
+    emit configChanged();
+}
+
+void Backend::setAllowDestructive(bool allow) {
+    if (m_runner.allowDestructive() == allow) {
+        return;
+    }
+    m_runner.setAllowDestructive(allow);
+    saveConfig();
+    emit configChanged();
+}
+
+void Backend::setNotifyOnAction(bool notify) {
+    if (m_runner.notifyOnAction() == notify) {
+        return;
+    }
+    m_runner.setNotifyOnAction(notify);
+    saveConfig();
+    emit configChanged();
+}
+
+void Backend::openPuckConsole() {
+    if (m_puckIp.isEmpty()) {
+        return;
+    }
+    QProcess::startDetached("omarchy", {"launch", "browser", QString("http://%1/").arg(m_puckIp)});
+}
+
+void Backend::openPuckMirror() {
+    if (m_puckIp.isEmpty()) {
+        return;
+    }
+    QProcess::startDetached("omarchy", {"launch", "browser", QString("http://%1/mirror").arg(m_puckIp)});
+}
+
+void Backend::recordActivity(const QString &source, const QString &action, const QString &arg, bool ok,
+                             const QString &message) {
+    QVariantMap entry;
+    entry["time"] = QDateTime::currentDateTime().toString("HH:mm:ss");
+    entry["source"] = source;
+    entry["action"] = action;
+    entry["arg"] = arg;
+    entry["ok"] = ok;
+    entry["message"] = message;
+    m_activity.prepend(entry);
+    while (m_activity.size() > 60) {
+        m_activity.removeLast();
+    }
+    ++m_requestCount;
+    emit activityChanged();
+}
+
+void Backend::setBanner(const QString &code) {
+    m_banner = code;
+    emit bannerChanged();
+    m_bannerTimer.start(2600);
+}
+
+void Backend::connectHyprlandEvents() {
+    if (m_hyprlandEventsPath.isEmpty()) {
+        return;
+    }
+    m_hyprSocket.abort();
+    m_hyprSocket.connectToServer(m_hyprlandEventsPath);
+}
+
+void Backend::handleHyprlandLine(const QString &line) {
+    const qsizetype sep = line.indexOf(">>");
+    if (sep < 0) {
+        return;
+    }
+    const QString event = line.left(sep);
+    const QString payload = line.mid(sep + 2);
+    if (event == "activewindow") {
+        const qsizetype comma = payload.indexOf(',');
+        const QString cls = comma >= 0 ? payload.left(comma) : payload;
+        const QString title = comma >= 0 ? payload.mid(comma + 1) : QString();
+        if (cls != m_activeWindowClass || title != m_activeWindowTitle) {
+            m_activeWindowClass = cls.left(64);
+            m_activeWindowTitle = title.left(96);
+            emit contextChanged();
+        }
+    } else if (event == "workspace" || event == "workspacev2") {
+        const QString ws = event == "workspacev2" ? payload.section(',', 0, 0) : payload;
+        if (!ws.isEmpty() && ws != m_activeWorkspace) {
+            m_activeWorkspace = ws.left(32);
+            emit contextChanged();
+        }
+    }
+}

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Puck
+Comment=Control your Omarchy desktop from Puck OS
+Comment[da]=Styr dit Omarchy-skrivebord fra Puck OS
+Exec=puck %f
+Icon=puck
+Terminal=false
+Categories=Utility;Network;
+StartupWMClass=puck

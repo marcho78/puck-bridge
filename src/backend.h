@@ -1,0 +1,130 @@
+#pragma once
+
+#include <QLocalSocket>
+#include <QObject>
+#include <QTimer>
+#include <QVariantList>
+
+#include "actions.h"
+#include "bridgeserver.h"
+
+class Theme;
+
+// Owns Puck's LAN HTTP bridge, atomic config persistence, live Hyprland
+// window/workspace tracking, shortcuts, and activity log for the QML UI.
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool running READ running NOTIFY runningChanged)
+    Q_PROPERTY(int port READ port NOTIFY configChanged)
+    Q_PROPERTY(QString lanIp READ lanIp NOTIFY configChanged)
+    Q_PROPERTY(QString bridgeUrl READ bridgeUrl NOTIFY configChanged)
+    Q_PROPERTY(QString maskedSecret READ maskedSecret NOTIFY configChanged)
+    Q_PROPERTY(QString statusError READ statusError NOTIFY statusErrorChanged)
+    Q_PROPERTY(QString activeWorkspace READ activeWorkspace NOTIFY contextChanged)
+    Q_PROPERTY(QString activeWindowClass READ activeWindowClass NOTIFY contextChanged)
+    Q_PROPERTY(QString activeWindowTitle READ activeWindowTitle NOTIFY contextChanged)
+    Q_PROPERTY(QString puckIp READ puckIp NOTIFY configChanged)
+    Q_PROPERTY(bool allowDestructive READ allowDestructive WRITE setAllowDestructive NOTIFY configChanged)
+    Q_PROPERTY(bool notifyOnAction READ notifyOnAction WRITE setNotifyOnAction NOTIFY configChanged)
+    Q_PROPERTY(QVariantList activity READ activity NOTIFY activityChanged)
+    Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
+    Q_PROPERTY(int requestCount READ requestCount NOTIFY activityChanged)
+    Q_PROPERTY(QString banner READ banner NOTIFY bannerChanged)
+
+public:
+    explicit Backend(Theme *theme = nullptr, const QString &configPath = {}, const QString &hyprlandEvents = {},
+                     bool autoStart = true, QObject *parent = nullptr);
+    ~Backend() override;
+
+    bool running() const { return m_server.isListening(); }
+    int port() const { return m_server.isListening() ? static_cast<int>(m_server.serverPort()) : m_port; }
+    QString lanIp() const { return m_lanIp; }
+    QString bridgeUrl() const;
+    QString maskedSecret() const;
+    QString secret() const { return m_secret; }
+    QString statusError() const { return m_statusError; }
+    QString activeWorkspace() const { return m_activeWorkspace; }
+    QString activeWindowClass() const { return m_activeWindowClass; }
+    QString activeWindowTitle() const { return m_activeWindowTitle; }
+    QString puckIp() const { return m_puckIp; }
+    bool allowDestructive() const { return m_runner.allowDestructive(); }
+    bool notifyOnAction() const { return m_runner.notifyOnAction(); }
+    QVariantList activity() const { return m_activity; }
+    QVariantList shortcuts() const;
+    int requestCount() const { return m_requestCount; }
+    QString banner() const { return m_banner; }
+
+    void setAllowDestructive(bool allow);
+    void setNotifyOnAction(bool notify);
+
+    ActionRunner *actionRunner() { return &m_runner; }
+    BridgeServer *bridgeServer() { return &m_server; }
+
+    Q_INVOKABLE bool startServer(const QString &hostOverride = {}, int portOverride = -1);
+    Q_INVOKABLE void stopServer();
+    Q_INVOKABLE void toggleServer();
+    Q_INVOKABLE void rotateSecret();
+    Q_INVOKABLE void copyUrl();
+    Q_INVOKABLE void copySecret();
+    Q_INVOKABLE void copyFirewallRule();
+    Q_INVOKABLE void runAction(const QString &action, const QString &arg = {});
+    Q_INVOKABLE bool addShortcut(const QString &name, const QString &commandLine);
+    Q_INVOKABLE bool removeShortcut(const QString &name);
+    Q_INVOKABLE void clearActivity();
+    Q_INVOKABLE void setPuckIp(const QString &ip);
+    Q_INVOKABLE void openPuckConsole();
+    Q_INVOKABLE void openPuckMirror();
+
+    DesktopContext currentContext() const;
+
+signals:
+    void runningChanged();
+    void configChanged();
+    void statusErrorChanged();
+    void contextChanged();
+    void activityChanged();
+    void shortcutsChanged();
+    void bannerChanged();
+
+private:
+    static QString generateSecret();
+    static QString detectLanIp();
+    static QString defaultConfigPath();
+    static QString defaultHyprlandEventsPath();
+
+    void loadConfig();
+    bool saveConfig();
+    void recordActivity(const QString &source, const QString &action, const QString &arg, bool ok,
+                        const QString &message);
+    void setBanner(const QString &code);
+    void connectHyprlandEvents();
+    void handleHyprlandLine(const QString &line);
+
+    Theme *m_theme = nullptr;
+    QString m_configPath;
+    QString m_hyprlandEventsPath;
+    QString m_host = "0.0.0.0";
+    int m_port = 8765;
+    QString m_secret;
+    QString m_lanIp;
+    QString m_puckIp;
+    QStringList m_allowedCidrs;
+    QString m_statusError;
+    QString m_banner;
+    QTimer m_bannerTimer;
+
+    QString m_activeWorkspace = "1";
+    QString m_activeWindowClass;
+    QString m_activeWindowTitle;
+    QLocalSocket m_hyprSocket;
+    QByteArray m_hyprBuffer;
+    QTimer m_hyprReconnect;
+
+    QList<DeckTile> m_deckDefault;
+    QMap<QString, QList<DeckTile>> m_deckContexts;
+    ActionRunner m_runner;
+    BridgeServer m_server;
+
+    QVariantList m_activity;
+    int m_requestCount = 0;
+};

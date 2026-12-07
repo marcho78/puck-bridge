@@ -1,0 +1,538 @@
+#include <QDir>
+#include <QFile>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QQmlApplicationEngine>
+#include <QQmlContext>
+#include <QQuickItem>
+#include <QQuickStyle>
+#include <QQuickWindow>
+#include <QRegularExpression>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include "actions.h"
+#include "backend.h"
+#include "bridgeserver.h"
+#include "theme.h"
+#include "translator.h"
+
+namespace {
+
+bool write(const QString &path, const QByteArray &contents) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+int lines(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? file.readAll().count('\n') : 0;
+}
+
+QQuickItem *item(QQuickItem *from, const QString &name) {
+    for (auto *child : from->childItems()) {
+        if (child->objectName() == name) {
+            return child;
+        }
+        if (auto *found = item(child, name)) {
+            return found;
+        }
+    }
+    return nullptr;
+}
+
+QString fakeHyprctl(const QString &directory) {
+    const QString command = directory + "/hyprctl";
+    write(command, "#!/bin/bash\necho >> '" + directory.toUtf8() + "/calls'\ncat '" + directory.toUtf8()
+                       + "/response.json'\n");
+    QFile::setPermissions(command, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
+    return command;
+}
+
+QJsonObject readCatalog(const QString &path) {
+    QFile file(path);
+    return file.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(file.readAll()).object() : QJsonObject();
+}
+
+QStringList placeholders(const QString &text) {
+    static const QRegularExpression placeholder("%L?(?:[1-9][0-9]?|n)");
+    QStringList found;
+    for (auto it = placeholder.globalMatch(text); it.hasNext();) {
+        found << it.next().captured();
+    }
+    found.sort();
+    return found;
+}
+
+QMap<QString, bool> translatables(const QString &folder, QStringList *problems) {
+    QMap<QString, bool> found;
+    for (const QFileInfo &info : QDir(folder).entryInfoList({"*.qml", "*.js", "*.cpp", "*.h"}, QDir::Files)) {
+        QFile file(info.filePath());
+        if (!file.open(QIODevice::ReadOnly)) {
+            continue;
+        }
+        const QString code = QString::fromUtf8(file.readAll());
+        qsizetype i = 0;
+        auto literal = [&](QString *text) {
+            const QChar quote = code[i++];
+            for (; i < code.size() && code[i] != quote; ++i) {
+                if (code[i] == '\\' && i + 1 < code.size()) {
+                    const QChar escaped = code[++i];
+                    const int digits = escaped == 'u' ? 4 : escaped == 'x' ? 2 : 0;
+                    bool hex = false;
+                    const ushort unit = code.mid(i + 1, digits).toUShort(&hex, 16);
+                    if (digits && hex) {
+                        *text += QChar(unit);
+                        i += digits;
+                    } else {
+                        *text += escaped == 'n' ? QChar('\n') : escaped == 't' ? QChar('\t') : escaped;
+                    }
+                } else {
+                    *text += code[i];
+                }
+            }
+            ++i;
+        };
+        auto skipSpace = [&] {
+            while (i < code.size() && code[i].isSpace()) {
+                ++i;
+            }
+        };
+        while (i < code.size()) {
+            const QChar c = code[i];
+            if (code.mid(i, 2) == "//") {
+                i = code.indexOf('\n', i);
+                if (i < 0) {
+                    break;
+                }
+            } else if (code.mid(i, 2) == "/*") {
+                i = code.indexOf("*/", i + 2);
+                if (i < 0) {
+                    break;
+                }
+                i += 2;
+            } else if (c == '"' || c == '\'') {
+                QString skipped;
+                literal(&skipped);
+            } else if (c.isLetter() || c == '_') {
+                const qsizetype start = i;
+                while (i < code.size() && (code[i].isLetterOrNumber() || code[i] == '_')) {
+                    ++i;
+                }
+                const QString word = code.mid(start, i - start);
+                skipSpace();
+                if ((word != "qsTr" && word != "tr") || i >= code.size() || code[i] != '(') {
+                    continue;
+                }
+                ++i;
+                skipSpace();
+                if (i >= code.size() || (code[i] != '"' && code[i] != '\'')) {
+                    *problems << info.fileName() + ": not a literal: " + code.mid(start, 40);
+                    continue;
+                }
+                QString text;
+                do {
+                    literal(&text);
+                    skipSpace();
+                } while (i < code.size() && code[i] == '"');
+                int depth = 0, commas = 0;
+                while (i < code.size()) {
+                    const QChar d = code[i];
+                    if (d == '"' || d == '\'') {
+                        QString skipped;
+                        literal(&skipped);
+                        continue;
+                    }
+                    if (d == '(' || d == '[' || d == '{') {
+                        ++depth;
+                    } else if ((d == ')' || d == ']' || d == '}') && depth-- == 0) {
+                        break;
+                    } else if (d == ',' && depth == 0) {
+                        ++commas;
+                    }
+                    ++i;
+                }
+                found[text] = found.value(text) || commas >= 2;
+            } else {
+                ++i;
+            }
+        }
+    }
+    return found;
+}
+
+struct HttpReply {
+    int status = 0;
+    QJsonObject json;
+};
+
+HttpReply sendHttp(quint16 port, const QByteArray &method, const QByteArray &path, const QByteArray &key = {},
+                   const QByteArray &body = {}) {
+    QTcpSocket sock;
+    sock.connectToHost(QHostAddress::LocalHost, port);
+    if (!sock.waitForConnected(2000)) {
+        return {};
+    }
+    QByteArray req = method + " " + path + " HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+    if (!key.isEmpty()) {
+        req += "X-Puck-Key: " + key + "\r\n";
+    }
+    if (!body.isEmpty()) {
+        req += "Content-Type: application/json\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\n";
+    }
+    req += "Connection: close\r\n\r\n" + body;
+    sock.write(req);
+    sock.flush();
+
+    QByteArray raw;
+    QElapsedTimer timer;
+    timer.start();
+    while (timer.elapsed() < 3000) {
+        QCoreApplication::processEvents();
+        if (sock.bytesAvailable() > 0) {
+            raw += sock.readAll();
+        }
+        if (sock.state() == QAbstractSocket::UnconnectedState && sock.bytesAvailable() == 0) {
+            break;
+        }
+        QTest::qWait(5);
+    }
+    const qsizetype sep = raw.indexOf("\r\n\r\n");
+    if (sep < 0) {
+        return {};
+    }
+    const QList<QByteArray> parts = raw.left(raw.indexOf("\r\n")).split(' ');
+    HttpReply reply;
+    if (parts.size() >= 2) {
+        reply.status = parts[1].toInt();
+    }
+    reply.json = QJsonDocument::fromJson(raw.mid(sep + 4)).object();
+    return reply;
+}
+
+} // namespace
+
+class PuckTests : public QObject {
+    Q_OBJECT
+
+private slots:
+    void initTestCase() { QQuickStyle::setStyle("Material"); }
+
+    void backendConfigPersistsAtomically() {
+        QTemporaryDir dir;
+        const QString cfgPath = dir.filePath("puck/config.json");
+        QString firstSecret;
+        {
+            Backend backend(nullptr, cfgPath, "", false);
+            QVERIFY(QFile::exists(cfgPath));
+            QVERIFY(backend.secret().size() >= 24);
+            firstSecret = backend.secret();
+            QVERIFY(backend.addShortcut("deploy", "omarchy launch terminal"));
+            backend.setPuckIp("192.168.1.134");
+            QVERIFY(!backend.addShortcut("bad name!", "echo hi"));
+        }
+        {
+            Backend reloaded(nullptr, cfgPath, "", false);
+            QCOMPARE(reloaded.secret(), firstSecret);
+            QCOMPARE(reloaded.puckIp(), QString("192.168.1.134"));
+            QVERIFY(reloaded.actionRunner()->shortcuts().contains("deploy"));
+            reloaded.rotateSecret();
+            QVERIFY(reloaded.secret() != firstSecret);
+        }
+    }
+
+    void actionRunnerRejectsInjectionAndDispatchesAllowlisted() {
+        ActionRunner runner;
+        QStringList lastArgv;
+        runner.setCommandHook([&](const QStringList &argv, const QByteArray &, bool,
+                                  std::function<void(int, QString, QString)> done) {
+            lastArgv = argv;
+            done(0, "ok", {});
+        });
+        runner.setShortcuts({{"work", {"omarchy", "launch", "terminal"}}});
+
+        ActionResult badWs;
+        runner.dispatch("workspace", "1; rm -rf /", {}, [&](ActionResult r) { badWs = r; });
+        QVERIFY(!badWs.ok);
+        QVERIFY(lastArgv.isEmpty());
+
+        ActionResult goodWs;
+        runner.dispatch("workspace", "next", {}, [&](ActionResult r) { goodWs = r; });
+        QVERIFY(goodWs.ok);
+        QCOMPARE(lastArgv, QStringList({"hyprctl", "dispatch", "workspace", "e+1"}));
+
+        ActionResult blockedShutdown;
+        runner.dispatch("shutdown", "", {}, [&](ActionResult r) { blockedShutdown = r; });
+        QVERIFY(!blockedShutdown.ok);
+
+        ActionResult sc;
+        runner.dispatch("shortcut", "work", {}, [&](ActionResult r) { sc = r; });
+        QVERIFY(sc.ok);
+        QCOMPARE(lastArgv, QStringList({"omarchy", "launch", "terminal"}));
+    }
+
+    void bridgeServerEnforcesAuthAndServesEndpoints() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        Backend backend(&theme, dir.filePath("config.json"), "", false);
+        backend.actionRunner()->setCommandHook([](const QStringList &argv, const QByteArray &, bool,
+                                                  std::function<void(int, QString, QString)> done) {
+            done(0, argv.join(' '), {});
+        });
+        QVERIFY(backend.startServer("127.0.0.1", 0));
+        const quint16 port = static_cast<quint16>(backend.port());
+        QVERIFY(port > 0);
+
+        const auto health = sendHttp(port, "GET", "/health");
+        QCOMPARE(health.status, 200);
+        QVERIFY(health.json.value("ok").toBool());
+
+        const auto unauth = sendHttp(port, "POST", "/action", {}, "{\"action\":\"help\"}");
+        QCOMPARE(unauth.status, 401);
+
+        const auto wrongKey = sendHttp(port, "GET", "/state", "wrong-key");
+        QCOMPARE(wrongKey.status, 401);
+
+        const QByteArray key = backend.secret().toUtf8();
+        const auto help = sendHttp(port, "POST", "/action", key, "{\"action\":\"help\"}");
+        QCOMPARE(help.status, 200);
+        QVERIFY(help.json.value("ok").toBool());
+        QCOMPARE(backend.requestCount(), 1);
+
+        const auto v1State = sendHttp(port, "GET", "/v1/state", key);
+        QCOMPARE(v1State.status, 200);
+        QVERIFY(v1State.json.value("ok").toBool());
+        QVERIFY(v1State.json.contains("theme"));
+
+        const auto deck = sendHttp(port, "GET", "/deck", key);
+        QCOMPARE(deck.status, 200);
+        QVERIFY(!deck.json.value("tiles").toArray().isEmpty());
+    }
+
+    void backendFollowsHyprlandEventsAndMorphsDeck() {
+        QTemporaryDir dir;
+        QLocalServer events;
+        QVERIFY(events.listen(dir.filePath("hypr.sock")));
+
+        Backend backend(nullptr, dir.filePath("config.json"), events.fullServerName(), false);
+        QVERIFY(backend.startServer("127.0.0.1", 0));
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hypr = events.nextPendingConnection();
+
+        hypr->write("workspace>>3\nactivewindow>>google-chrome,Google Meet - Standup\n");
+        hypr->flush();
+        QTRY_COMPARE(backend.activeWorkspace(), QString("3"));
+        QTRY_COMPARE(backend.activeWindowClass(), QString("google-chrome"));
+
+        const auto deck = sendHttp(static_cast<quint16>(backend.port()), "GET", "/deck", backend.secret().toUtf8());
+        QCOMPARE(deck.status, 200);
+        QCOMPARE(deck.json.value("context").toString(), QString("meet|zoom|discord|teams|huddle"));
+    }
+
+    void themeFallsBack() {
+        QTemporaryDir dir;
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#FFD60A"));
+        QCOMPARE(theme.accentForeground(), QColor("black"));
+        QVERIFY(!theme.light());
+        QCOMPARE(theme.radius(), 0);
+    }
+
+    void themeReadsThePalette() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.path() + "/theme/colors.toml", "mode = \"light\"\n"
+                                                         "theme_type = \"dark\"\n"
+                                                         "accent = \"#112233\"\n"
+                                                         "bg = #fafafa # paper\n"
+                                                         "foreground = '#202020'\n"
+                                                         "color1 = \"#aa0000\"\n"));
+
+        Theme theme(dir.path());
+        QCOMPARE(theme.accent(), QColor("#112233"));
+        QCOMPARE(theme.accentForeground(), QColor("white"));
+        QCOMPARE(theme.background(), QColor("#fafafa"));
+        QCOMPARE(theme.foreground(), QColor("#202020"));
+        QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
+        QVERIFY(theme.light());
+    }
+
+    void themeAsksHyprlandAgainOnlyWhenItReloads() {
+        QTemporaryDir dir, hypr;
+        const QString command = fakeHyprctl(hypr.path());
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":4}"));
+        QLocalServer events;
+        QVERIFY(events.listen(hypr.filePath("events.sock")));
+
+        Theme theme(dir.path(), nullptr, command, events.fullServerName());
+        QTRY_VERIFY(events.hasPendingConnections());
+        QLocalSocket *hyprland = events.nextPendingConnection();
+        QTRY_COMPARE(lines(hypr.filePath("calls")), 2);
+        QTRY_COMPARE(theme.radius(), 4);
+
+        QVERIFY(write(hypr.filePath("response.json"), "{\"int\":10}"));
+        QTest::qWait(300);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        hyprland->write("activewindow>>kitty,~\nconfigrel");
+        hyprland->flush();
+        QTest::qWait(100);
+        QCOMPARE(lines(hypr.filePath("calls")), 2);
+        hyprland->write("oaded>>\n");
+        QTRY_COMPARE(theme.radius(), 10);
+        QCOMPARE(lines(hypr.filePath("calls")), 3);
+    }
+
+    void translatorFallsBackToEnglish() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("en"));
+        QVERIFY(translator.translate("Main", "Save").isNull());
+    }
+
+    void translatorFollowsTheLanguageFile() {
+        QTemporaryDir dir;
+        QVERIFY(write(dir.path() + "/language", "pt-BR\n"));
+        QVERIFY(write(dir.path() + "/pt.json", R"({"Save": "Guardar", "Open": "Abrir"})"));
+        QVERIFY(write(dir.path() + "/pt-BR.json", R"({"Save": "Salvar"})"));
+
+        Translator translator(dir.path() + "/language", dir.path());
+        QCOMPARE(translator.language(), QString("pt-BR"));
+        QCOMPARE(translator.translate("Main", "Save"), QString("Salvar"));
+        QCOMPARE(translator.translate("Main", "Open"), QString("Abrir"));
+        QVERIFY(translator.translate("Main", "Quit").isNull());
+    }
+
+    void englishCatalogListsEveryString() {
+        const QString sources = QFileInfo(QFINDTESTDATA("../src/Main.qml")).absolutePath();
+        QStringList problems;
+        const QMap<QString, bool> used = translatables(sources, &problems);
+        const QJsonObject english = readCatalog(sources + "/i18n/en.json");
+        for (auto it = used.begin(); it != used.end(); ++it) {
+            const QJsonValue value = english.value(it.key());
+            if (value.isUndefined()) {
+                problems << "missing from en.json: " + it.key();
+            } else if (it.value() && (value.toObject().keys() != QStringList{"one", "other"}
+                                      || value.toObject().value("other").toString() != it.key())) {
+                problems << "counted, so needs its one and other forms: " + it.key();
+            } else if (!it.value() && value.toString() != it.key()) {
+                problems << "should be itself: " + it.key();
+            }
+        }
+        for (const QString &key : english.keys()) {
+            if (!used.contains(key)) {
+                problems << "in en.json but no source translates it: " + key;
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void catalogsMatchTheEnglishOne() {
+        const QString folder = QFileInfo(QFINDTESTDATA("../src/i18n/en.json")).absolutePath();
+        const QJsonObject english = readCatalog(folder + "/en.json");
+        QStringList problems;
+        for (const QFileInfo &file : QDir(folder).entryInfoList({"*.json"}, QDir::Files)) {
+            const QString code = file.completeBaseName();
+            const QJsonObject catalog = readCatalog(file.filePath());
+            if (catalog.isEmpty()) {
+                problems << code + ": not a JSON object, or empty";
+            }
+            QSet<QString> categories{"other", Translator::pluralCategory(code, 1000000)};
+            for (long long n = 0; n <= 1000; ++n) {
+                categories << Translator::pluralCategory(code, n);
+            }
+            for (auto it = catalog.begin(); it != catalog.end(); ++it) {
+                const QString where = code + ": " + it.key() + ": ";
+                const QJsonValue source = english.value(it.key());
+                if (source.isUndefined()) {
+                    problems << where + "not in en.json";
+                } else if (source.isString()) {
+                    if (!it.value().isString() || it.value().toString().isEmpty()) {
+                        problems << where + "needs a translation";
+                    } else if (placeholders(it.value().toString()) != placeholders(it.key())) {
+                        problems << where + "has other placeholders than the English";
+                    }
+                } else {
+                    const QJsonObject forms = it.value().toObject();
+                    const QStringList wanted = placeholders(source.toObject().value("other").toString());
+                    for (const QString &category : categories) {
+                        if (forms.value(category).toString().isEmpty()) {
+                            problems << where + "needs its " + category + " form";
+                        }
+                    }
+                    for (auto form = forms.begin(); form != forms.end(); ++form) {
+                        const QStringList has = placeholders(form.value().toString());
+                        QStringList needed = wanted;
+                        if (form.key() != "other") {
+                            needed.removeIf([&](const QString &p) { return p.endsWith('n') && !has.contains(p); });
+                        }
+                        if (has != needed) {
+                            problems << where + form.key() + " has other placeholders than the English";
+                        }
+                    }
+                }
+            }
+        }
+        QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
+    }
+
+    void windowLoadsAndAnswersTheKeyboard() {
+        QTemporaryDir dir;
+        Translator translator(dir.path() + "/language");
+        QCoreApplication::installTranslator(&translator);
+        Theme theme(dir.path());
+        Backend backend(&theme, dir.filePath("config.json"), "", false);
+        QVERIFY(backend.startServer("127.0.0.1", 0));
+
+        QQmlApplicationEngine engine;
+        QStringList warnings;
+        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
+            for (const auto &error : errors) {
+                warnings << error.toString();
+            }
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        window->requestActivate();
+        QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // Space stops and restarts the bridge cleanly.
+        QVERIFY(backend.running());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(!backend.running());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(backend.running());
+
+        // Switching to Shortcuts pane with '2' and opening New Shortcut with 'N'.
+        QTest::keyClick(window, '2');
+        QCOMPARE(window->property("mode").toInt(), 1);
+        auto *scDialog = window->findChild<QObject *>("shortcutDialog");
+        QVERIFY(scDialog);
+        QTest::keyClick(window, 'n');
+        QTRY_VERIFY(scDialog->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!scDialog->property("visible").toBool());
+
+        // '?' opens and Escape closes the shortcuts overlay.
+        auto *help = window->findChild<QObject *>("help");
+        QVERIFY(help);
+        QTest::keyClick(window, '?');
+        QTRY_VERIFY(help->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!help->property("visible").toBool());
+
+        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
+        QCoreApplication::removeTranslator(&translator);
+    }
+};
+
+QTEST_MAIN(PuckTests)
+#include "puck_tests.moc"
