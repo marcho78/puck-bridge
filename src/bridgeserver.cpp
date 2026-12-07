@@ -1,9 +1,11 @@
 #include "bridgeserver.h"
+#include "appcatalog.h"
 
 #include <QJsonDocument>
 #include <QPointer>
 #include <QTcpSocket>
 #include <QTimer>
+#include <QUrlQuery>
 
 namespace {
 
@@ -195,10 +197,13 @@ void BridgeServer::processHttpRequest(QTcpSocket *socket, const QByteArray &raw)
     }
 
     const QString method = QString::fromLatin1(reqLine[0]).toUpper();
-    QString path = QString::fromLatin1(reqLine[1]);
-    const qsizetype qPos = path.indexOf('?');
+    QString rawPath = QString::fromLatin1(reqLine[1]);
+    QString path = rawPath;
+    QString queryStr;
+    const qsizetype qPos = rawPath.indexOf('?');
     if (qPos >= 0) {
-        path = path.left(qPos);
+        path = rawPath.left(qPos);
+        queryStr = rawPath.mid(qPos + 1);
     }
     while (path.size() > 1 && path.endsWith('/')) {
         path.chop(1);
@@ -249,6 +254,14 @@ void BridgeServer::processHttpRequest(QTcpSocket *socket, const QByteArray &raw)
     if (method == "GET" && (path == "/deck" || path == "/v1/deck")) {
         const QJsonObject deck = m_deckProvider ? m_deckProvider() : QJsonObject{{"ok", true}};
         sendJson(socket, 200, deck);
+        return;
+    }
+
+    if (method == "GET" && (path == "/apps" || path == "/v1/apps")) {
+        const QString q = QUrlQuery(queryStr).queryItemValue("q", QUrl::FullyDecoded).trimmed();
+        const AppCatalog *cat = m_runner ? m_runner->appCatalog() : nullptr;
+        const QJsonArray arr = cat ? cat->toJson(q, q.isEmpty() ? 200 : 25) : QJsonArray{};
+        sendJson(socket, 200, {{"ok", true}, {"count", static_cast<int>(arr.size())}, {"apps", arr}});
         return;
     }
 

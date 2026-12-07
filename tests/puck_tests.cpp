@@ -15,6 +15,7 @@
 #include <QtTest>
 
 #include "actions.h"
+#include "appcatalog.h"
 #include "backend.h"
 #include "bridgeserver.h"
 #include "theme.h"
@@ -330,6 +331,94 @@ private slots:
         const auto deck = sendHttp(static_cast<quint16>(backend.port()), "GET", "/deck", backend.secret().toUtf8());
         QCOMPARE(deck.status, 200);
         QCOMPARE(deck.json.value("context").toString(), QString("meet|zoom|discord|teams|huddle"));
+    }
+
+    void appCatalogDiscoversMatchesAndWatchesChanges() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("user"));
+        QVERIFY(QDir(dir.path()).mkpath("system"));
+
+        QVERIFY(write(dir.filePath("system/com.obsproject.Studio.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=OBS Studio\nGenericName=Streaming\n"
+                      "Keywords=video;record;stream;\nStartupWMClass=com.obsproject.Studio\nExec=obs\n"));
+        QVERIFY(write(dir.filePath("system/omacalc.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=OmaCalc\nGenericName=Calculator\n"
+                      "Keywords=math;calc;\nExec=omacalc\n"));
+        QVERIFY(write(dir.filePath("system/internal-helper.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=Helper\nNoDisplay=true\nExec=helper\n"));
+        QVERIFY(write(dir.filePath("system/masked.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=MaskedApp\nExec=masked\n"));
+        QVERIFY(write(dir.filePath("user/masked.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=MaskedApp\nHidden=true\nExec=masked\n"));
+
+        AppCatalog catalog({dir.filePath("user"), dir.filePath("system")});
+        QCOMPARE(catalog.apps().size(), 2);
+
+        const auto obs = catalog.findBestMatch("obs");
+        QVERIFY(obs.has_value());
+        QCOMPARE(obs->id, QString("com.obsproject.Studio.desktop"));
+
+        const auto calc = catalog.findBestMatch("calculator");
+        QVERIFY(calc.has_value());
+        QCOMPARE(calc->id, QString("omacalc.desktop"));
+
+        QVERIFY(!catalog.findBestMatch("Helper").has_value());
+        QVERIFY(!catalog.findBestMatch("MaskedApp").has_value());
+
+        // Dropping a new .desktop file triggers live QFileSystemWatcher refresh.
+        QVERIFY(write(dir.filePath("user/obsidian.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=Obsidian\nStartupWMClass=obsidian\nExec=obsidian\n"));
+        QTRY_VERIFY_WITH_TIMEOUT(catalog.findBestMatch("obsidian").has_value(), 2000);
+    }
+
+    void launchFocusesExistingOrLaunchesAndServesAppsEndpoint() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("apps"));
+        QVERIFY(write(dir.filePath("apps/obsidian.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=Obsidian\nStartupWMClass=obsidian\nExec=obsidian\n"));
+        QVERIFY(write(dir.filePath("apps/omacalc.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=OmaCalc\nGenericName=Calculator\nExec=omacalc\n"));
+
+        Backend backend(nullptr, dir.filePath("config.json"), "", false, {dir.filePath("apps")});
+        QStringList lastCmd;
+        backend.actionRunner()->setCommandHook([&](const QStringList &argv, const QByteArray &, bool,
+                                                   std::function<void(int, QString, QString)> done) {
+            lastCmd = argv;
+            if (argv == QStringList({"hyprctl", "-j", "clients"})) {
+                done(0, "[{\"address\":\"0xabc123\",\"class\":\"obsidian\",\"title\":\"Vault\",\"mapped\":true}]", {});
+                return;
+            }
+            done(0, "ok", {});
+        });
+        QVERIFY(backend.startServer("127.0.0.1", 0));
+        const quint16 port = static_cast<quint16>(backend.port());
+        const QByteArray key = backend.secret().toUtf8();
+
+        // Already open -> focus existing Hyprland window.
+        const auto focusRes = sendHttp(port, "POST", "/action", key, "{\"action\":\"launch\",\"arg\":\"obsidian\"}");
+        QCOMPARE(focusRes.status, 200);
+        QVERIFY(focusRes.json.value("message").toString().contains("Focused Obsidian"));
+        QCOMPARE(lastCmd, QStringList({"hyprctl", "dispatch", "hl.dsp.focus({ window = \"address:0xabc123\" })"}));
+
+        // Explicit 'new' -> launch fresh via gtk-launch.
+        const auto newRes = sendHttp(port, "POST", "/action", key, "{\"action\":\"launch\",\"arg\":\"new obsidian\"}");
+        QCOMPARE(newRes.status, 200);
+        QCOMPARE(lastCmd, QStringList({"gtk-launch", "obsidian.desktop"}));
+
+        // Not open -> fuzzy match GenericName 'calculator' and launch.
+        const auto calcRes = sendHttp(port, "POST", "/action", key, "{\"action\":\"launch\",\"arg\":\"calculator\"}");
+        QCOMPARE(calcRes.status, 200);
+        QCOMPARE(lastCmd, QStringList({"gtk-launch", "omacalc.desktop"}));
+
+        // GET /apps?q=calc and POST /action {"action":"apps","arg":"obs"} discover dynamically.
+        const auto getApps = sendHttp(port, "GET", "/apps?q=calc", key);
+        QCOMPARE(getApps.status, 200);
+        QCOMPARE(getApps.json.value("count").toInt(), 1);
+        QCOMPARE(getApps.json.value("apps").toArray().first().toObject().value("name").toString(), QString("OmaCalc"));
+
+        const auto actApps = sendHttp(port, "POST", "/action", key, "{\"action\":\"apps\",\"arg\":\"obs\"}");
+        QCOMPARE(actApps.status, 200);
+        QCOMPARE(actApps.json.value("data").toArray().first().toObject().value("name").toString(), QString("Obsidian"));
     }
 
     void themeFallsBack() {

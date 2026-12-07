@@ -1,4 +1,5 @@
 #include "actions.h"
+#include "appcatalog.h"
 
 #include <QJsonDocument>
 #include <QProcess>
@@ -48,7 +49,7 @@ ActionRunner::ActionRunner(QObject *parent) : QObject(parent) {}
 
 QStringList ActionRunner::supportedActions() {
     return {
-        "workspace", "window", "launch", "media", "volume", "mic",
+        "workspace", "window", "apps", "launch", "media", "volume", "mic",
         "lock", "wake", "notify", "reminder", "theme", "toggle",
         "screenshot", "record", "clipboard", "dictate", "shortcut",
         "state", "help",
@@ -202,6 +203,8 @@ void ActionRunner::dispatch(const QString &action, const QString &arg, const Des
         handleWorkspace(cleanArg, std::move(done));
     } else if (act == "window" || act == "win") {
         handleWindow(cleanArg, std::move(done));
+    } else if (act == "apps" || act == "list_apps") {
+        handleApps(cleanArg, std::move(done));
     } else if (act == "launch" || act == "open" || act == "app") {
         handleLaunch(cleanArg, std::move(done));
     } else if (act == "media" || act == "music" || act == "player") {
@@ -408,22 +411,62 @@ void ActionRunner::handleWindow(const QString &arg, Callback done) {
            std::move(done));
 }
 
-void ActionRunner::handleLaunch(const QString &arg, Callback done) {
-    if (arg.isEmpty()) {
-        finish(makeErr("launch", "Specify an app (browser, terminal, files, spotify, screensaver, or URL)"),
+void ActionRunner::handleApps(const QString &arg, Callback done) {
+    if (!m_appCatalog) {
+        finish(makeErr("apps", "App catalog unavailable"), std::move(done));
+        return;
+    }
+    const QString query = arg.trimmed();
+    if (query.isEmpty()) {
+        const auto all = m_appCatalog->apps();
+        QStringList names;
+        for (int i = 0; i < all.size() && i < 25; ++i) {
+            names << all[i].name;
+        }
+        QJsonObject data;
+        data["total"] = static_cast<int>(all.size());
+        data["apps"] = QJsonArray::fromStringList(names);
+        finish(makeOk("apps",
+                      QString("%1 installed app(s) (showing %2; pass a keyword to filter)")
+                          .arg(all.size())
+                          .arg(names.size()),
+                      data),
                std::move(done));
         return;
     }
-    const QString low = arg.toLower();
-    if (isSafeUrl(arg)) {
-        runCommand({"omarchy", "launch", "browser", arg}, {}, true, 3000,
-                   [this, arg, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                       finish(rc == 0 ? makeOk("launch", "Opened " + arg) : makeErr("launch", err), std::move(done));
+    const QJsonArray matches = m_appCatalog->toJson(query, 12);
+    finish(makeOk("apps", QString("%1 app(s) matching '%2'").arg(matches.size()).arg(query), matches),
+           std::move(done));
+}
+
+void ActionRunner::handleLaunch(const QString &arg, Callback done) {
+    if (arg.isEmpty()) {
+        finish(makeErr("launch", "Specify an app name, URL, or run action 'apps' to discover installed apps"),
+               std::move(done));
+        return;
+    }
+
+    QString target = arg.trimmed();
+    bool forceNew = false;
+    if (target.toLower().startsWith("new ")) {
+        forceNew = true;
+        target = target.mid(4).trimmed();
+    }
+    if (target.isEmpty()) {
+        finish(makeErr("launch", "Specify an app name after 'new'"), std::move(done));
+        return;
+    }
+
+    const QString low = target.toLower();
+    if (isSafeUrl(target)) {
+        runCommand({"omarchy", "launch", "browser", target}, {}, true, 3000,
+                   [this, target, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
+                       finish(rc == 0 ? makeOk("launch", "Opened " + target) : makeErr("launch", err), std::move(done));
                    });
         return;
     }
     if (low.startsWith("browser ")) {
-        const QString url = arg.mid(8).trimmed();
+        const QString url = target.mid(8).trimmed();
         if (!isSafeUrl(url)) {
             finish(makeErr("launch", "Invalid http/https URL"), std::move(done));
             return;
@@ -436,26 +479,94 @@ void ActionRunner::handleLaunch(const QString &arg, Callback done) {
         return;
     }
 
-    static const QMap<QString, QStringList> builtins = {
+    // Canonical Omarchy defaults always respect the user's configured default apps.
+    static const QMap<QString, QStringList> defaults = {
         {"browser", {"omarchy", "launch", "browser"}},
-        {"chrome", {"omarchy", "launch", "browser"}},
         {"terminal", {"omarchy", "launch", "terminal"}},
-        {"foot", {"omarchy", "launch", "terminal"}},
-        {"ghostty", {"omarchy", "launch", "terminal"}},
         {"files", {"omarchy", "launch", "files"}},
-        {"folio", {"omarchy", "launch", "files"}},
-        {"spotify", {"omarchy", "launch", "spotify"}},
         {"screensaver", {"omarchy", "launch", "screensaver"}},
         {"about", {"omarchy", "launch", "about"}},
-        {"signal", {"omarchy", "launch", "signal"}},
-        {"discord", {"omarchy", "launch", "discord", "community"}},
     };
-    if (builtins.contains(low)) {
-        runCommand(builtins.value(low), {}, true, 3000,
+    if (defaults.contains(low)) {
+        runCommand(defaults.value(low), {}, true, 3000,
                    [this, low, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
                        finish(rc == 0 ? makeOk("launch", "Launched " + low) : makeErr("launch", err), std::move(done));
                    });
         return;
+    }
+
+    // Dynamic lookup against every XDG .desktop app installed on this machine.
+    if (m_appCatalog) {
+        if (const auto match = m_appCatalog->findBestMatch(target)) {
+            const DesktopApp app = *match;
+            auto doLaunch = [this, app](Callback cb) {
+                runCommand({"gtk-launch", app.id}, {}, true, 3000,
+                           [this, app, cb = std::move(cb)](int rc, const QString &, const QString &err) mutable {
+                               finish(rc == 0 ? makeOk("launch", "Launched " + app.name) : makeErr("launch", err),
+                                      std::move(cb));
+                           });
+            };
+
+            if (forceNew) {
+                doLaunch(std::move(done));
+                return;
+            }
+
+            // Focus an already-open matching window in Hyprland before spawning a duplicate.
+            runCommand({"hyprctl", "-j", "clients"}, {}, false, 2000,
+                       [this, app, doLaunch, done = std::move(done)](int rc, const QString &out,
+                                                                     const QString &) mutable {
+                           if (rc == 0) {
+                               static const QRegularExpression addrRe("^0x[0-9a-fA-F]{1,20}$");
+                               QStringList needles;
+                               if (!app.wmClass.isEmpty()) {
+                                   needles << app.wmClass.toLower();
+                               }
+                               needles << app.stem.toLower();
+                               const QString shortStem = app.stem.section('.', -1).toLower();
+                               if (!shortStem.isEmpty() && !needles.contains(shortStem)) {
+                                   needles << shortStem;
+                               }
+                               needles << app.name.toLower();
+
+                               for (const auto &v : QJsonDocument::fromJson(out.toUtf8()).array()) {
+                                   const auto c = v.toObject();
+                                   if (!c.value("mapped").toBool(true)) {
+                                       continue;
+                                   }
+                                   const QString cls = c.value("class").toString().toLower();
+                                   const QString title = c.value("title").toString().toLower();
+                                   const QString addr = c.value("address").toString();
+                                   if (!addrRe.match(addr).hasMatch()) {
+                                       continue;
+                                   }
+                                   bool hit = false;
+                                   for (const QString &n : needles) {
+                                       if (!n.isEmpty() && (cls == n || cls.contains(n) || title.contains(n))) {
+                                           hit = true;
+                                           break;
+                                       }
+                                   }
+                                   if (hit) {
+                                       const QString expr = QString("hl.dsp.focus({ window = \"address:%1\" })").arg(addr);
+                                       runCommand({"hyprctl", "dispatch", expr}, {}, false, 2500,
+                                                  [this, app, doLaunch, done = std::move(done)](
+                                                      int rc2, const QString &, const QString &) mutable {
+                                                      if (rc2 == 0) {
+                                                          finish(makeOk("launch", "Focused " + app.name),
+                                                                 std::move(done));
+                                                      } else {
+                                                          doLaunch(std::move(done));
+                                                      }
+                                                  });
+                                       return;
+                                   }
+                               }
+                           }
+                           doLaunch(std::move(done));
+                       });
+            return;
+        }
     }
 
     if (isSafeAppId(low) && !QStandardPaths::findExecutable("gtk-launch").isEmpty()) {
@@ -466,7 +577,9 @@ void ActionRunner::handleLaunch(const QString &arg, Callback done) {
         return;
     }
 
-    finish(makeErr("launch", "Unknown or disallowed app target: " + arg), std::move(done));
+    finish(makeErr("launch",
+                   QString("No installed app matching '%1'. Run action 'apps' to list available apps.").arg(target)),
+           std::move(done));
 }
 
 void ActionRunner::handleMedia(const QString &arg, Callback done) {

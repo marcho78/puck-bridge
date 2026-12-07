@@ -36,7 +36,8 @@ All endpoints except `GET /health` require `X-Puck-Key: <secret>` and a LAN/loop
 - `GET /health` — liveness check
 - `GET /state` — live Hyprland window/workspace + Omarchy theme palette
 - `GET /deck` — context-aware tiles matched to the active Hyprland window
-- `POST /action` — execute allowlisted Omarchy actions (`workspace`, `window`, `launch`, `media`, `volume`, `mic`, `lock`, `wake`, `notify`, `reminder`, `theme`, `toggle`, `screenshot`, `record`, `clipboard`, `dictate`, `shortcut`, `state`, `help`)
+- `GET /apps` — dynamically discovered installed XDG `.desktop` apps (supports `?q=<filter>`)
+- `POST /action` — execute allowlisted Omarchy actions (`workspace`, `window`, `apps`, `launch` with focus-or-launch, `media`, `volume`, `mic`, `lock`, `wake`, `notify`, `reminder`, `theme`, `toggle`, `screenshot`, `record`, `clipboard`, `dictate`, `shortcut`, `state`, `help`)
 
 Allow LAN traffic if UFW is enabled:
 

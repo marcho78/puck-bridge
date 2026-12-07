@@ -9,6 +9,8 @@
 #include <QStringList>
 #include <functional>
 
+class AppCatalog;
+
 struct ActionResult {
     bool ok = false;
     QString action;
@@ -82,6 +84,9 @@ public:
 
     void setCommandHook(CommandHook hook) { m_commandHook = std::move(hook); }
 
+    void setAppCatalog(AppCatalog *catalog) { m_appCatalog = catalog; }
+    AppCatalog *appCatalog() const { return m_appCatalog; }
+
     void dispatch(const QString &action, const QString &arg, const DesktopContext &ctx, Callback done);
 
     static QStringList supportedActions();
@@ -97,6 +102,7 @@ private:
 
     void handleWorkspace(const QString &arg, Callback done);
     void handleWindow(const QString &arg, Callback done);
+    void handleApps(const QString &arg, Callback done);
     void handleLaunch(const QString &arg, Callback done);
     void handleMedia(const QString &arg, Callback done);
     void handleVolume(const QString &arg, Callback done);
@@ -114,5 +120,6 @@ private:
     QMap<QString, QStringList> m_shortcuts;
     bool m_allowDestructive = false;
     bool m_notifyOnAction = false;
+    AppCatalog *m_appCatalog = nullptr;
     CommandHook m_commandHook;
 };

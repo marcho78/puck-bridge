@@ -36,7 +36,7 @@ QMap<QString, QStringList> defaultShortcuts() {
 } // namespace
 
 Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlandEvents, bool autoStart,
-                 QObject *parent)
+                 const QStringList &appSearchDirs, QObject *parent)
     : QObject(parent),
       m_theme(theme),
       m_configPath(configPath.isEmpty() ? defaultConfigPath() : configPath),
@@ -45,12 +45,14 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
       m_allowedCidrs(defaultCidrs()),
       m_deckDefault(ActionRunner::defaultDeckTiles()),
       m_deckContexts(ActionRunner::defaultDeckContexts()),
+      m_appCatalog(appSearchDirs, this),
       m_runner(this),
       m_server(
           &m_runner,
           [this]() { return currentContext(); },
           [this]() { return ActionRunner::buildDeckJson(currentContext(), m_deckDefault, m_deckContexts); },
           this) {
+    m_runner.setAppCatalog(&m_appCatalog);
     m_bannerTimer.setSingleShot(true);
     connect(&m_bannerTimer, &QTimer::timeout, this, [this]() {
         m_banner.clear();

@@ -6,6 +6,7 @@
 #include <QVariantList>
 
 #include "actions.h"
+#include "appcatalog.h"
 #include "bridgeserver.h"
 
 class Theme;
@@ -33,7 +34,7 @@ class Backend : public QObject {
 
 public:
     explicit Backend(Theme *theme = nullptr, const QString &configPath = {}, const QString &hyprlandEvents = {},
-                     bool autoStart = true, QObject *parent = nullptr);
+                     bool autoStart = true, const QStringList &appSearchDirs = {}, QObject *parent = nullptr);
     ~Backend() override;
 
     bool running() const { return m_server.isListening(); }
@@ -58,6 +59,7 @@ public:
     void setNotifyOnAction(bool notify);
 
     ActionRunner *actionRunner() { return &m_runner; }
+    AppCatalog *appCatalog() { return &m_appCatalog; }
     BridgeServer *bridgeServer() { return &m_server; }
 
     Q_INVOKABLE bool startServer(const QString &hostOverride = {}, int portOverride = -1);
@@ -124,6 +126,7 @@ private:
 
     QList<DeckTile> m_deckDefault;
     QMap<QString, QList<DeckTile>> m_deckContexts;
+    AppCatalog m_appCatalog;
     ActionRunner m_runner;
     BridgeServer m_server;
 
