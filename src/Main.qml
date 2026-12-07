@@ -21,7 +21,7 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // 0 = Activity feed, 1 = Shortcuts
     property int mode: 0
-    readonly property bool typing: shortcutDialog.opened || puckIpDialog.opened || nameDialog.opened
+    readonly property bool typing: shortcutDialog.opened || skillDialog.opened || puckIpDialog.opened || nameDialog.opened
     readonly property color surfaceColor: theme.colors.lighter_background || theme.background
     readonly property color borderColor: theme.colors.selection || (theme.light ? "#cbd5e1" : "#2e3440")
     readonly property color mutedColor: theme.colors.muted || theme.colors.dark_foreground || theme.foreground
@@ -63,6 +63,7 @@ ApplicationWindow {
         if (code === "secret_rotated") return qsTr("Bridge secret rotated")
         if (code === "firewall_copied") return qsTr("UFW rule copied")
         if (code === "shortcut_saved") return qsTr("Shortcut saved")
+        if (code === "skill_attached") return qsTr("Skill attached")
         if (code === "bridge_restarted") return qsTr("Bridge restarted")
         if (code === "name_saved") return qsTr("Machine name saved")
         return ""
@@ -77,6 +78,7 @@ ApplicationWindow {
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: backend.copySecret() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.rotateSecret() }
     Shortcut { sequence: "N"; enabled: !win.typing; onActivated: shortcutDialog.open() }
+    Shortcut { sequence: "K"; enabled: !win.typing; onActivated: skillDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing; onActivated: win.mode = 0 }
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: win.mode = 1 }
 
@@ -428,6 +430,14 @@ ApplicationWindow {
                         }
 
                         ActionButton {
+                            id: attachSkillButton
+                            objectName: "attachSkillButton"
+                            visible: win.mode === 1
+                            text: qsTr("Attach Skill")
+                            onClicked: skillDialog.open()
+                        }
+
+                        ActionButton {
                             id: addShortcutButton
                             objectName: "addShortcutButton"
                             visible: win.mode === 1
@@ -536,73 +546,167 @@ ApplicationWindow {
                         }
                     }
 
-                    // Page 1: Configured allowlisted shortcuts
+                    // Page 1: Attached App Skills + Configured Shortcuts
                     Item {
-                        ListView {
-                            id: shortcutsList
-                            objectName: "shortcutsList"
+                        ColumnLayout {
                             anchors.fill: parent
                             anchors.margins: 20
-                            clip: true
-                            spacing: 8
-                            model: backend.shortcuts
-                            delegate: Rectangle {
-                                required property var modelData
-                                width: ListView.view.width
-                                height: scRow.implicitHeight + 20
+                            spacing: 14
+
+                            // Attached App Skills for SI Puck LLM
+                            Rectangle {
+                                Layout.fillWidth: true
+                                implicitHeight: skillsCol.implicitHeight + 20
                                 radius: theme.radius
                                 color: win.surfaceColor
                                 border.width: 1
                                 border.color: win.borderColor
 
-                                RowLayout {
-                                    id: scRow
+                                ColumnLayout {
+                                    id: skillsCol
                                     anchors.fill: parent
                                     anchors.margins: 12
-                                    spacing: 10
+                                    spacing: 8
 
-                                    ColumnLayout {
+                                    RowLayout {
                                         Layout.fillWidth: true
-                                        spacing: 2
+                                        spacing: 8
 
                                         Label {
                                             Layout.fillWidth: true
-                                            text: modelData.name
-                                            font.bold: true
-                                            font.pixelSize: 14
-                                            elide: Text.ElideRight
-                                        }
-
-                                        Label {
-                                            Layout.fillWidth: true
-                                            text: modelData.command
+                                            text: qsTr("App Skills for Voice AI")
                                             font.pixelSize: 12
+                                            font.bold: true
                                             color: win.mutedColor
-                                            elide: Text.ElideRight
+                                        }
+
+                                        Label {
+                                            visible: backend.attachedSkills.length > 0
+                                            text: qsTr("%1 attached").arg(backend.attachedSkills.length)
+                                            font.pixelSize: 11
+                                            color: theme.accent
                                         }
                                     }
 
-                                    ActionButton {
-                                        text: qsTr("Run")
-                                        implicitHeight: 32
-                                        onClicked: backend.runAction("shortcut", modelData.name)
+                                    Label {
+                                        Layout.fillWidth: true
+                                        visible: backend.attachedSkills.length === 0
+                                        text: qsTr("Attach an app's SKILL.md (e.g. Uber TV / program-guide) so SI Puck's LLM can read its commands and run them by voice.")
+                                        font.pixelSize: 12
+                                        color: win.mutedColor
+                                        wrapMode: Text.Wrap
                                     }
 
-                                    ActionButton {
-                                        text: qsTr("Remove")
-                                        subtle: true
-                                        implicitHeight: 32
-                                        onClicked: backend.removeShortcut(modelData.name)
+                                    Repeater {
+                                        model: backend.attachedSkills
+                                        delegate: RowLayout {
+                                            required property var modelData
+                                            Layout.fillWidth: true
+                                            spacing: 10
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 1
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.app + " · " + modelData.name
+                                                    font.pixelSize: 13
+                                                    font.bold: true
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: (modelData.prefixes !== "" ? modelData.prefixes + " · " : "")
+                                                          + qsTr("%1 commands").arg(modelData.commandCount)
+                                                    font.pixelSize: 11
+                                                    color: win.mutedColor
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+
+                                            ActionButton {
+                                                text: qsTr("Detach")
+                                                subtle: true
+                                                implicitHeight: 28
+                                                onClicked: backend.detachSkill(modelData.name)
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        Label {
-                            anchors.centerIn: parent
-                            visible: shortcutsList.count === 0
-                            text: qsTr("Press N to add a shortcut")
-                            color: win.mutedColor
+                            Item {
+                                Layout.fillWidth: true
+                                Layout.fillHeight: true
+
+                                ListView {
+                                    id: shortcutsList
+                                    objectName: "shortcutsList"
+                                    anchors.fill: parent
+                                    clip: true
+                                    spacing: 8
+                                    model: backend.shortcuts
+                                    delegate: Rectangle {
+                                        required property var modelData
+                                        width: ListView.view.width
+                                        height: scRow.implicitHeight + 20
+                                        radius: theme.radius
+                                        color: win.surfaceColor
+                                        border.width: 1
+                                        border.color: win.borderColor
+
+                                        RowLayout {
+                                            id: scRow
+                                            anchors.fill: parent
+                                            anchors.margins: 12
+                                            spacing: 10
+
+                                            ColumnLayout {
+                                                Layout.fillWidth: true
+                                                spacing: 2
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.name
+                                                    font.bold: true
+                                                    font.pixelSize: 14
+                                                    elide: Text.ElideRight
+                                                }
+
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: modelData.command
+                                                    font.pixelSize: 12
+                                                    color: win.mutedColor
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
+
+                                            ActionButton {
+                                                text: qsTr("Run")
+                                                implicitHeight: 32
+                                                onClicked: backend.runAction("shortcut", modelData.name)
+                                            }
+
+                                            ActionButton {
+                                                text: qsTr("Remove")
+                                                subtle: true
+                                                implicitHeight: 32
+                                                onClicked: backend.removeShortcut(modelData.name)
+                                            }
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    anchors.centerIn: parent
+                                    visible: shortcutsList.count === 0
+                                    text: qsTr("Press N to add a shortcut")
+                                    color: win.mutedColor
+                                }
+                            }
                         }
                     }
                 }
@@ -634,6 +738,7 @@ ApplicationWindow {
         property string selectedAppId: ""
         property string selectedAppName: qsTr("Active Window (Any App)")
         property string selectedCategory: "any"
+        property var matchedSkill: ({})
         property var appPresets: []
         property bool modCtrl: false
         property bool modSuper: false
@@ -651,8 +756,9 @@ ApplicationWindow {
             selectedAppId = item.id || ""
             selectedAppName = item.name || ""
             selectedCategory = item.category || "any"
+            matchedSkill = backend.findSkillForApp(selectedAppId, selectedAppName)
             appPresets = backend.presetsForApp(selectedCategory)
-            scType = (selectedCategory === "system") ? 1 : 0
+            scType = (selectedCategory === "system" || selectedCategory.indexOf("skill:") === 0) ? 1 : 0
         }
 
         function applyPreset(preset) {
@@ -780,6 +886,61 @@ ApplicationWindow {
                 model: backend.installedApps
                 textRole: "name"
                 onActivated: function(index) { shortcutDialog.selectAppIndex(index) }
+            }
+
+            // Auto-detected SKILL.md banner for the chosen app
+            Rectangle {
+                Layout.fillWidth: true
+                visible: !!(shortcutDialog.matchedSkill && shortcutDialog.matchedSkill.found)
+                implicitHeight: detectedRow.implicitHeight + 14
+                radius: theme.radius
+                color: win.surfaceColor
+                border.width: 1
+                border.color: theme.accent
+
+                RowLayout {
+                    id: detectedRow
+                    anchors.fill: parent
+                    anchors.margins: 8
+                    spacing: 10
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("Skill file found: %1").arg(shortcutDialog.matchedSkill.name || "")
+                            font.pixelSize: 12
+                            font.bold: true
+                            color: theme.accent
+                            elide: Text.ElideRight
+                        }
+
+                        Label {
+                            Layout.fillWidth: true
+                            text: qsTr("%1 commands ready for Voice AI").arg(shortcutDialog.matchedSkill.commandCount || 0)
+                            font.pixelSize: 11
+                            color: win.mutedColor
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    ActionButton {
+                        text: shortcutDialog.matchedSkill.attached ? qsTr("Attached") : qsTr("Attach Skill")
+                        primary: !shortcutDialog.matchedSkill.attached
+                        subtle: !!shortcutDialog.matchedSkill.attached
+                        implicitHeight: 28
+                        onClicked: {
+                            if (!shortcutDialog.matchedSkill.attached) {
+                                if (backend.attachSkill(shortcutDialog.matchedSkill.path, shortcutDialog.matchedSkill.app)) {
+                                    shortcutDialog.matchedSkill = backend.findSkillForApp(
+                                        shortcutDialog.selectedAppId, shortcutDialog.selectedAppName)
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // Step 2: Suggested shortcuts for the selected app (1-click fill)
@@ -1011,6 +1172,141 @@ ApplicationWindow {
     }
 
     Dialog {
+        id: skillDialog
+        objectName: "skillDialog"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(540, win.width - 48)
+        modal: true
+        focus: true
+        padding: 20
+        title: qsTr("Attach App Skill")
+        Material.roundedScale: theme.radius
+        background: Rectangle {
+            color: theme.background
+            border.width: 1
+            border.color: win.borderColor
+            radius: theme.radius
+        }
+        standardButtons: Dialog.Close
+        onOpened: {
+            backend.refreshAvailableSkills()
+            customSkillPathField.text = ""
+        }
+
+        ColumnLayout {
+            width: parent.width
+            spacing: 10
+            LayoutMirroring.enabled: win.rightToLeft
+            LayoutMirroring.childrenInherit: true
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Attach a SKILL.md file so SI Puck can discover its CLI commands and run them safely.")
+                font.pixelSize: 12
+                color: win.mutedColor
+                wrapMode: Text.Wrap
+            }
+
+            ListView {
+                id: availSkillsList
+                objectName: "availSkillsList"
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(240, Math.max(88, contentHeight))
+                clip: true
+                spacing: 6
+                model: backend.availableSkills
+                delegate: Rectangle {
+                    required property var modelData
+                    width: ListView.view.width
+                    height: skRow.implicitHeight + 16
+                    radius: theme.radius
+                    color: win.surfaceColor
+                    border.width: 1
+                    border.color: modelData.attached ? theme.accent : win.borderColor
+
+                    RowLayout {
+                        id: skRow
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 10
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 2
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: modelData.app + " (" + modelData.name + ")"
+                                font.pixelSize: 13
+                                font.bold: true
+                                elide: Text.ElideRight
+                            }
+
+                            Label {
+                                Layout.fillWidth: true
+                                text: (modelData.prefixes !== "" ? modelData.prefixes + " · " : "")
+                                      + qsTr("%1 commands").arg(modelData.commandCount)
+                                font.pixelSize: 11
+                                color: win.mutedColor
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        ActionButton {
+                            text: modelData.attached ? qsTr("Detach") : qsTr("Attach")
+                            primary: !modelData.attached
+                            subtle: modelData.attached
+                            implicitHeight: 30
+                            onClicked: {
+                                if (modelData.attached) {
+                                    backend.detachSkill(modelData.name)
+                                } else {
+                                    backend.attachSkill(modelData.path, modelData.app)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Label {
+                text: qsTr("Or attach a custom SKILL.md path")
+                font.pixelSize: 12
+                color: win.mutedColor
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 8
+
+                TextField {
+                    id: customSkillPathField
+                    objectName: "customSkillPathField"
+                    Layout.fillWidth: true
+                    implicitHeight: 40
+                    placeholderText: qsTr("e.g. ~/.agents/skills/program-guide/SKILL.md")
+                    onAccepted: {
+                        if (backend.attachSkill(text)) {
+                            text = ""
+                        }
+                    }
+                }
+
+                ActionButton {
+                    text: qsTr("Attach")
+                    primary: true
+                    implicitHeight: 40
+                    onClicked: {
+                        if (backend.attachSkill(customSkillPathField.text)) {
+                            customSkillPathField.text = ""
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
         id: nameDialog
         objectName: "nameDialog"
         anchors.centerIn: Overlay.overlay
@@ -1121,6 +1417,7 @@ ApplicationWindow {
                     { keys: "C", action: qsTr("Copy bridge secret") },
                     { keys: "R", action: qsTr("Rotate bridge secret") },
                     { keys: "N", action: qsTr("Add a shortcut") },
+                    { keys: "K", action: qsTr("Attach a skill file") },
                     { keys: "1 / 2", action: qsTr("Switch Activity and Shortcuts") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") }

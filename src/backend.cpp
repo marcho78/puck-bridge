@@ -18,6 +18,7 @@
 #include <QStandardPaths>
 #include <QSysInfo>
 #include <QTcpSocket>
+#include <QUrl>
 #include <algorithm>
 
 #include "theme.h"
@@ -71,6 +72,7 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
             });
 
     loadConfig();
+    m_availableSkills = SkillCatalog::discover();
     m_server.setSecret(m_secret);
     m_server.setAllowedCidrs(m_allowedCidrs);
     m_server.setMachineName(m_machineName);
@@ -98,6 +100,8 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
         watchConfigFile();
         emit configChanged();
         emit shortcutsChanged();
+        emit skillsChanged();
+        emit installedAppsChanged();
     });
     connect(&m_configWatcher, &QFileSystemWatcher::fileChanged, this, [this]() { m_configDebounce.start(); });
     connect(&m_configWatcher, &QFileSystemWatcher::directoryChanged, this, [this]() { m_configDebounce.start(); });
@@ -238,6 +242,33 @@ QVariantList Backend::installedApps() const {
     out.append(QVariantMap{{"id", ""}, {"name", "Active Window (Any App)"}, {"category", "any"}});
     out.append(QVariantMap{{"id", "system"}, {"name", "System / Omarchy"}, {"category", "system"}});
 
+    // Include attached Skills AND discovered executable app skills (e.g. Uber TV, Uber Notebook)
+    // right in the App picker so plugins without .desktop files are still auto-detected!
+    QSet<QString> seenSkills;
+    const auto skills = m_runner.skills();
+    for (auto it = skills.constBegin(); it != skills.constEnd(); ++it) {
+        const SkillProfile &sp = it.value();
+        seenSkills.insert(sp.name);
+        const QString disp = sp.app.isEmpty() ? sp.name : QString("%1 (Skill)").arg(sp.app);
+        out.append(QVariantMap{
+            {"id", "skill:" + sp.name},
+            {"name", disp},
+            {"category", "skill:" + sp.name},
+        });
+    }
+    for (const SkillProfile &sp : m_availableSkills) {
+        if (seenSkills.contains(sp.name) || sp.prefixes.isEmpty() || sp.commands.isEmpty()) {
+            continue;
+        }
+        seenSkills.insert(sp.name);
+        const QString disp = sp.app.isEmpty() ? sp.name : QString("%1 (Skill)").arg(sp.app);
+        out.append(QVariantMap{
+            {"id", "skill:" + sp.name},
+            {"name", disp},
+            {"category", "skill:" + sp.name},
+        });
+    }
+
     auto classify = [](const DesktopApp &app) -> QString {
         const QString h = (app.stem + " " + app.name + " " + app.wmClass + " " + app.genericName).toLower();
         if (h.contains("chrom") || h.contains("brave") || h.contains("firefox") || h.contains("zen")
@@ -309,6 +340,37 @@ QVariantList Backend::presetsForApp(const QString &category) const {
     };
 
     const QString cat = category.trimmed().toLower();
+    if (cat.startsWith("skill:")) {
+        const QString skillName = cat.mid(6);
+        const auto skills = m_runner.skills();
+        const SkillProfile *spPtr = nullptr;
+        const auto skIt = skills.constFind(skillName);
+        if (skIt != skills.constEnd()) {
+            spPtr = &skIt.value();
+        } else {
+            for (const SkillProfile &cand : m_availableSkills) {
+                if (cand.name == skillName) {
+                    spPtr = &cand;
+                    break;
+                }
+            }
+        }
+        if (spPtr) {
+            const SkillProfile &sp = *spPtr;
+            QVariantList list;
+            for (const SkillCommand &sc : sp.commands) {
+                if (list.size() >= 10) break;
+                if (sc.cmd.contains('<') || sc.cmd.contains('[')) continue;
+                const QStringList toks = QProcess::splitCommand(sc.cmd);
+                QString slug = toks.isEmpty() ? sp.name : toks.last().toLower();
+                slug.replace(QRegularExpression("[^a-z0-9_-]"), "_");
+                if (slug.size() < 2) slug = sp.name + "_" + slug;
+                QString label = sc.desc.isEmpty() ? sc.cmd : sc.desc.left(28);
+                list.append(cmdPreset(slug.left(28), label, sc.cmd, sp.name));
+            }
+            if (!list.isEmpty()) return list;
+        }
+    }
     if (cat == "browser") {
         return {
             keyPreset("new_tab", "New Tab", "Ctrl+T"),
@@ -464,6 +526,14 @@ void Backend::loadConfig() {
     } else {
         m_runner.setShortcuts(defaultShortcuts());
     }
+
+    QMap<QString, SkillProfile> skills;
+    for (const QJsonValue &sv : root.value("skills").toArray()) {
+        if (auto parsed = SkillProfile::fromConfigJson(sv.toObject())) {
+            skills.insert(parsed->name, *parsed);
+        }
+    }
+    m_runner.setSkills(skills);
 }
 
 bool Backend::saveConfig() {
@@ -486,6 +556,13 @@ bool Backend::saveConfig() {
         scObj[it.key()] = QJsonArray::fromStringList(it.value());
     }
     root["shortcuts"] = scObj;
+
+    QJsonArray skillsArr;
+    const auto skillsMap = m_runner.skills();
+    for (auto it = skillsMap.constBegin(); it != skillsMap.constEnd(); ++it) {
+        skillsArr.append(it.value().toConfigJson());
+    }
+    root["skills"] = skillsArr;
 
     // Atomic save via QSaveFile so a failed write never truncates config.json.
     QSaveFile out(m_configPath);
@@ -780,6 +857,126 @@ bool Backend::removeShortcut(const QString &name) {
     m_runner.setShortcuts(map);
     saveConfig();
     emit shortcutsChanged();
+    return true;
+}
+
+QVariantList Backend::attachedSkills() const {
+    QVariantList list;
+    const auto skills = m_runner.skills();
+    for (auto it = skills.constBegin(); it != skills.constEnd(); ++it) {
+        const SkillProfile &sp = it.value();
+        list.append(QVariantMap{
+            {"name", sp.name},
+            {"app", sp.app},
+            {"path", sp.path},
+            {"description", sp.description},
+            {"prefixes", sp.prefixes.join(", ")},
+            {"commandCount", static_cast<int>(sp.commands.size())},
+        });
+    }
+    return list;
+}
+
+QVariantList Backend::availableSkills() const {
+    QVariantList list;
+    const auto attached = m_runner.skills();
+    for (const SkillProfile &sp : m_availableSkills) {
+        list.append(QVariantMap{
+            {"name", sp.name},
+            {"app", sp.app},
+            {"path", sp.path},
+            {"description", sp.description},
+            {"prefixes", sp.prefixes.join(", ")},
+            {"commandCount", static_cast<int>(sp.commands.size())},
+            {"attached", attached.contains(sp.name)},
+        });
+    }
+    return list;
+}
+
+void Backend::refreshAvailableSkills() {
+    m_availableSkills = SkillCatalog::discover();
+    emit skillsChanged();
+}
+
+QVariantMap Backend::findSkillForApp(const QString &appId, const QString &appName) const {
+    const QString idLow = appId.trimmed().toLower();
+    const QString nameLow = appName.trimmed().toLower();
+    if (idLow.isEmpty() && nameLow.isEmpty()) {
+        return {};
+    }
+    const auto attached = m_runner.skills();
+    auto toMap = [&](const SkillProfile &sp) {
+        return QVariantMap{
+            {"found", true},
+            {"name", sp.name},
+            {"app", sp.app},
+            {"path", sp.path},
+            {"prefixes", sp.prefixes.join(", ")},
+            {"commandCount", static_cast<int>(sp.commands.size())},
+            {"attached", attached.contains(sp.name)},
+        };
+    };
+
+    if (idLow.startsWith("skill:")) {
+        const QString skName = idLow.mid(6);
+        if (attached.contains(skName)) {
+            return toMap(attached.value(skName));
+        }
+        for (const SkillProfile &cand : m_availableSkills) {
+            if (cand.name == skName) {
+                return toMap(cand);
+            }
+        }
+    }
+
+    QStringList needles;
+    if (!idLow.isEmpty() && idLow != "system") needles << idLow;
+    if (!nameLow.isEmpty() && nameLow != "active window (any app)") needles << nameLow;
+
+    for (const SkillProfile &sp : m_availableSkills) {
+        const QString hay = (sp.name + " " + sp.app + " " + sp.description.left(180)).toLower();
+        for (const QString &n : needles) {
+            if (n.size() >= 3 && hay.contains(n)) {
+                return toMap(sp);
+            }
+        }
+    }
+    return {};
+}
+
+bool Backend::attachSkill(const QString &path, const QString &appName) {
+    QString cleanPath = path.trimmed();
+    if (cleanPath.startsWith("file://")) {
+        cleanPath = QUrl(cleanPath).toLocalFile();
+    }
+    if (cleanPath.startsWith("~/")) {
+        cleanPath = QDir::homePath() + cleanPath.mid(1);
+    }
+    auto parsed = SkillCatalog::parseFile(cleanPath, appName);
+    if (!parsed) {
+        return false;
+    }
+    auto skills = m_runner.skills();
+    skills.insert(parsed->name, *parsed);
+    m_runner.setSkills(skills);
+    saveConfig();
+    emit skillsChanged();
+    emit installedAppsChanged();
+    setBanner("skill_attached");
+    return true;
+}
+
+bool Backend::detachSkill(const QString &name) {
+    const QString key = name.trimmed().toLower();
+    auto skills = m_runner.skills();
+    if (!skills.remove(key)) {
+        return false;
+    }
+    m_runner.setSkills(skills);
+    saveConfig();
+    emit skillsChanged();
+    emit installedAppsChanged();
     return true;
 }
 

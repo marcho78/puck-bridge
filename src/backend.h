@@ -33,6 +33,8 @@ class Backend : public QObject {
     Q_PROPERTY(bool notifyOnAction READ notifyOnAction WRITE setNotifyOnAction NOTIFY configChanged)
     Q_PROPERTY(QVariantList activity READ activity NOTIFY activityChanged)
     Q_PROPERTY(QVariantList shortcuts READ shortcuts NOTIFY shortcutsChanged)
+    Q_PROPERTY(QVariantList attachedSkills READ attachedSkills NOTIFY skillsChanged)
+    Q_PROPERTY(QVariantList availableSkills READ availableSkills NOTIFY skillsChanged)
     Q_PROPERTY(QVariantList installedApps READ installedApps NOTIFY installedAppsChanged)
     Q_PROPERTY(int requestCount READ requestCount NOTIFY activityChanged)
     Q_PROPERTY(QString banner READ banner NOTIFY bannerChanged)
@@ -60,6 +62,8 @@ public:
     bool notifyOnAction() const { return m_runner.notifyOnAction(); }
     QVariantList activity() const { return m_activity; }
     QVariantList shortcuts() const;
+    QVariantList attachedSkills() const;
+    QVariantList availableSkills() const;
     QVariantList installedApps() const;
     int requestCount() const { return m_requestCount; }
     QString banner() const { return m_banner; }
@@ -82,6 +86,10 @@ public:
     Q_INVOKABLE void runAction(const QString &action, const QString &arg = {});
     Q_INVOKABLE bool addShortcut(const QString &name, const QString &commandLine);
     Q_INVOKABLE bool addHotkeyShortcut(const QString &name, const QString &combo, const QString &targetApp = {});
+    Q_INVOKABLE bool attachSkill(const QString &path, const QString &appName = {});
+    Q_INVOKABLE bool detachSkill(const QString &name);
+    Q_INVOKABLE void refreshAvailableSkills();
+    Q_INVOKABLE QVariantMap findSkillForApp(const QString &appId, const QString &appName) const;
     Q_INVOKABLE QVariantList presetsForApp(const QString &category) const;
     Q_INVOKABLE bool removeShortcut(const QString &name);
     Q_INVOKABLE void clearActivity();
@@ -99,6 +107,7 @@ signals:
     void contextChanged();
     void activityChanged();
     void shortcutsChanged();
+    void skillsChanged();
     void installedAppsChanged();
     void bannerChanged();
 
@@ -137,6 +146,7 @@ private:
     QFileSystemWatcher m_configWatcher;
     QTimer m_configDebounce;
     QByteArray m_lastConfigPayload;
+    QList<SkillProfile> m_availableSkills;
 
     QString m_activeWorkspace = "1";
     QString m_activeWindowClass;

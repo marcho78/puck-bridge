@@ -9,6 +9,8 @@
 #include <QStringList>
 #include <functional>
 
+#include "skillcatalog.h"
+
 class AppCatalog;
 
 struct ActionResult {
@@ -76,6 +78,9 @@ public:
     void setShortcuts(const QMap<QString, QStringList> &shortcuts) { m_shortcuts = shortcuts; }
     QMap<QString, QStringList> shortcuts() const { return m_shortcuts; }
 
+    void setSkills(const QMap<QString, SkillProfile> &skills) { m_skills = skills; }
+    QMap<QString, SkillProfile> skills() const { return m_skills; }
+
     void setAllowDestructive(bool allow) { m_allowDestructive = allow; }
     bool allowDestructive() const { return m_allowDestructive; }
 
@@ -118,9 +123,11 @@ private:
     void handleScreenshot(const QString &arg, Callback done);
     void handleRecord(const QString &arg, Callback done);
     void handleShortcut(const QString &arg, Callback done);
+    void handleSkill(const QString &arg, Callback done);
     void handlePower(const QString &action, Callback done);
 
     QMap<QString, QStringList> m_shortcuts;
+    QMap<QString, SkillProfile> m_skills;
     bool m_allowDestructive = false;
     bool m_notifyOnAction = false;
     AppCatalog *m_appCatalog = nullptr;

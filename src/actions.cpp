@@ -52,7 +52,7 @@ QStringList ActionRunner::supportedActions() {
         "workspace", "window", "apps", "launch", "media", "volume", "mic",
         "lock", "wake", "notify", "reminder", "theme", "toggle",
         "screenshot", "record", "clipboard", "dictate", "hotkey", "shortcut",
-        "bridge", "state", "help",
+        "skill", "bridge", "state", "help",
     };
 }
 
@@ -388,6 +388,8 @@ void ActionRunner::dispatch(const QString &action, const QString &arg, const Des
         handleHotkey(cleanArg, std::move(done));
     } else if (act == "shortcut" || act == "command" || act == "macro") {
         handleShortcut(cleanArg, std::move(done));
+    } else if (act == "skill" || act == "skills") {
+        handleSkill(cleanArg, std::move(done));
     } else if (act == "bridge" || act == "daemon" || act == "service") {
         const QString sub = cleanArg.toLower();
         if (sub == "restart" || sub == "reload") {
@@ -415,6 +417,7 @@ void ActionRunner::dispatch(const QString &action, const QString &arg, const Des
         QJsonObject data;
         data["actions"] = QJsonArray::fromStringList(supportedActions());
         data["shortcuts"] = QJsonArray::fromStringList(m_shortcuts.keys());
+        data["skills"] = QJsonArray::fromStringList(m_skills.keys());
         finish(makeOk("help", "Available Omarchy actions", data), std::move(done));
     } else {
         finish(makeErr(act.isEmpty() ? "unknown" : act,
@@ -1219,6 +1222,117 @@ void ActionRunner::handleShortcut(const QString &arg, Callback done) {
                                   : makeErr("shortcut", err),
                           std::move(done));
                });
+}
+
+void ActionRunner::handleSkill(const QString &arg, Callback done) {
+    const QString trimmed = arg.trimmed();
+    if (trimmed.isEmpty() || trimmed.compare("list", Qt::CaseInsensitive) == 0) {
+        QJsonArray arr;
+        for (auto it = m_skills.constBegin(); it != m_skills.constEnd(); ++it) {
+            arr.append(it.value().toSummaryJson());
+        }
+        finish(makeOk("skill", QString("%1 attached skill(s)").arg(m_skills.size()), arr), std::move(done));
+        return;
+    }
+
+    auto findSkill = [&](const QString &query) -> const SkillProfile * {
+        const QString q = query.trimmed().toLower();
+        if (m_skills.contains(q)) {
+            return &m_skills[q];
+        }
+        for (auto it = m_skills.constBegin(); it != m_skills.constEnd(); ++it) {
+            if (it.value().name.compare(q, Qt::CaseInsensitive) == 0
+                || it.value().app.compare(q, Qt::CaseInsensitive) == 0
+                || it.value().app.toLower().contains(q)
+                || it.value().name.toLower().contains(q)) {
+                return &it.value();
+            }
+        }
+        return nullptr;
+    };
+
+    const qsizetype sp1 = trimmed.indexOf(' ');
+    const QString sub = (sp1 < 0 ? trimmed : trimmed.left(sp1)).toLower();
+    const QString rest = (sp1 < 0 ? QString() : trimmed.mid(sp1 + 1).trimmed());
+
+    if (sub == "read" || sub == "info" || sub == "help") {
+        if (rest.isEmpty()) {
+            finish(makeErr("skill", "Specify a skill name: read <skill> [filter]"), std::move(done));
+            return;
+        }
+        const qsizetype sp2 = rest.indexOf(' ');
+        const QString skillQuery = sp2 < 0 ? rest : rest.left(sp2);
+        const QString filter = sp2 < 0 ? QString() : rest.mid(sp2 + 1).trimmed();
+        const SkillProfile *skill = findSkill(skillQuery);
+        if (!skill) {
+            const QString avail = m_skills.isEmpty() ? QString("none") : m_skills.keys().join(", ");
+            finish(makeErr("skill", QString("Unknown skill '%1'. Attached: %2").arg(skillQuery, avail), 404),
+                   std::move(done));
+            return;
+        }
+        finish(makeOk("skill", QString("Skill '%1' commands").arg(skill->name), skill->toCompactJson(filter, 22)),
+               std::move(done));
+        return;
+    }
+
+    if (sub == "run" || sub == "exec") {
+        const qsizetype sp2 = rest.indexOf(' ');
+        if (sp2 <= 0) {
+            finish(makeErr("skill", "Usage: run <skill_name> <command...>"), std::move(done));
+            return;
+        }
+        const QString skillQuery = rest.left(sp2).trimmed();
+        const QString cmdLine = rest.mid(sp2 + 1).trimmed();
+        const SkillProfile *skill = findSkill(skillQuery);
+        if (!skill) {
+            const QString avail = m_skills.isEmpty() ? QString("none") : m_skills.keys().join(", ");
+            finish(makeErr("skill", QString("Unknown skill '%1'. Attached: %2").arg(skillQuery, avail), 404),
+                   std::move(done));
+            return;
+        }
+        const QStringList argv = QProcess::splitCommand(cmdLine);
+        if (argv.isEmpty() || !skill->isCommandAllowed(argv)) {
+            finish(makeErr("skill",
+                           QString("Command not allowed by skill '%1'. Allowed prefixes: %2")
+                               .arg(skill->name, skill->prefixes.join(", ")),
+                           403),
+                   std::move(done));
+            return;
+        }
+        runCommand(argv, {}, false, 8000,
+                   [this, skillName = skill->name, done = std::move(done)](int rc, const QString &out,
+                                                                           const QString &err) mutable {
+                       const QString cleanOut = out.trimmed().left(1800);
+                       const QString cleanErr = err.trimmed().left(400);
+                       if (rc != 0) {
+                           finish(makeErr("skill",
+                                          cleanErr.isEmpty()
+                                              ? (cleanOut.isEmpty() ? QString("Skill command failed (exit %1)").arg(rc)
+                                                                    : cleanOut)
+                                              : cleanErr),
+                                  std::move(done));
+                           return;
+                       }
+                       QJsonParseError parseErr;
+                       const QJsonDocument doc = QJsonDocument::fromJson(cleanOut.toUtf8(), &parseErr);
+                       if (parseErr.error == QJsonParseError::NoError && !doc.isNull()) {
+                           QJsonValue val = doc.isObject() ? QJsonValue(doc.object()) : QJsonValue(doc.array());
+                           finish(makeOk("skill", QString("Ran %1 command").arg(skillName), val), std::move(done));
+                       } else {
+                           finish(makeOk("skill", cleanOut.isEmpty() ? QString("Ran %1 command").arg(skillName) : cleanOut),
+                                  std::move(done));
+                       }
+                   });
+        return;
+    }
+
+    // Convenience: if caller passed just "<skill_name>", return its compact cheat sheet.
+    if (const SkillProfile *skill = findSkill(trimmed)) {
+        finish(makeOk("skill", QString("Skill '%1' commands").arg(skill->name), skill->toCompactJson({}, 22)),
+               std::move(done));
+        return;
+    }
+    finish(makeErr("skill", "Use: list, read <skill> [filter], or run <skill> <command>"), std::move(done));
 }
 
 void ActionRunner::handlePower(const QString &action, Callback done) {

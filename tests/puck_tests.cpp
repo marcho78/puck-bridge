@@ -694,6 +694,76 @@ private slots:
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);
     }
+
+    void skillCatalogParsesAndRunsAllowlistedCommandsSafely() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const QString skillPath = dir.filePath("SKILL.md");
+        QFile f(skillPath);
+        QVERIFY(f.open(QIODevice::WriteOnly | QIODevice::Text));
+        f.write(
+            "---\n"
+            "name: program-guide\n"
+            "description: >\n"
+            "  Control Uber TV channels and recordings.\n"
+            "---\n\n"
+            "# Uber TV\n\n"
+            "| Command | What it does |\n"
+            "|---|---|\n"
+            "| `omarchy-shell om-pg open` | opens the guide |\n"
+            "| `omarchy-shell om-pg watch <number>` | watch a channel |\n"
+            "| `omarchy-shell om-pg close` | closes the guide |\n"
+            "| `rm -rf /tmp/evil` | forbidden shell tool |\n");
+        f.close();
+
+        const QString cfgPath = dir.filePath("config.json");
+        Backend backend(nullptr, cfgPath, "", false, {});
+        QVERIFY(backend.attachSkill(skillPath));
+        QCOMPARE(backend.attachedSkills().size(), 1);
+        const QVariantMap sk = backend.attachedSkills().first().toMap();
+        QCOMPARE(sk.value("name").toString(), QString("program-guide"));
+        QCOMPARE(sk.value("app").toString(), QString("Uber TV"));
+        QCOMPARE(sk.value("prefixes").toString(), QString("omarchy-shell om-pg"));
+        QCOMPARE(sk.value("commandCount").toInt(), 3);
+
+        QStringList lastCmd;
+        backend.actionRunner()->setCommandHook(
+            [&](const QStringList &argv, const QByteArray &, bool, std::function<void(int, QString, QString)> cb) {
+                lastCmd = argv;
+                cb(0, R"({"ok":true,"channel":101})", {});
+            });
+
+        ActionResult listRes;
+        backend.actionRunner()->dispatch("skill", "list", DesktopContext{}, [&](ActionResult r) { listRes = r; });
+        QVERIFY(listRes.ok);
+        QCOMPARE(listRes.data.toArray().size(), 1);
+
+        ActionResult readRes;
+        backend.actionRunner()->dispatch("skill", "read program-guide watch", DesktopContext{},
+                                         [&](ActionResult r) { readRes = r; });
+        QVERIFY(readRes.ok);
+        QCOMPARE(readRes.data.toObject().value("commands").toArray().size(), 1);
+
+        ActionResult runRes;
+        backend.actionRunner()->dispatch("skill", "run program-guide omarchy-shell om-pg watch 101", DesktopContext{},
+                                         [&](ActionResult r) { runRes = r; });
+        QVERIFY(runRes.ok);
+        QCOMPARE(lastCmd, QStringList({"omarchy-shell", "om-pg", "watch", "101"}));
+        QCOMPARE(runRes.data.toObject().value("channel").toInt(), 101);
+
+        // Disallowed command must be rejected with 403 and never run.
+        lastCmd.clear();
+        ActionResult badRes;
+        backend.actionRunner()->dispatch("skill", "run program-guide rm -rf /", DesktopContext{},
+                                         [&](ActionResult r) { badRes = r; });
+        QVERIFY(!badRes.ok);
+        QCOMPARE(badRes.httpStatus, 403);
+        QVERIFY(lastCmd.isEmpty());
+
+        // Persists across reload.
+        Backend reloaded(nullptr, cfgPath, "", false, {});
+        QCOMPARE(reloaded.attachedSkills().size(), 1);
+    }
 };
 
 QTEST_MAIN(PuckTests)

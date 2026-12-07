@@ -315,6 +315,16 @@ void BridgeServer::processHttpRequest(QTcpSocket *socket, const QByteArray &raw)
         return;
     }
 
+    if (method == "GET" && (path == "/skills" || path == "/v1/skills")) {
+        QJsonArray arr;
+        const auto skills = m_runner ? m_runner->skills() : QMap<QString, SkillProfile>{};
+        for (auto it = skills.constBegin(); it != skills.constEnd(); ++it) {
+            arr.append(it.value().toSummaryJson());
+        }
+        sendJson(socket, 200, {{"ok", true}, {"count", static_cast<int>(arr.size())}, {"skills", arr}});
+        return;
+    }
+
     if (method == "GET" && (path == "/apps" || path == "/v1/apps")) {
         const QString q = QUrlQuery(queryStr).queryItemValue("q", QUrl::FullyDecoded).trimmed();
         const AppCatalog *cat = m_runner ? m_runner->appCatalog() : nullptr;
