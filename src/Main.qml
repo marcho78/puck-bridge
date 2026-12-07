@@ -5,10 +5,10 @@ import QtQuick.Layouts
 
 ApplicationWindow {
     id: win
-    width: 1000
-    height: 680
-    minimumWidth: 740
-    minimumHeight: 500
+    width: 1060
+    height: 700
+    minimumWidth: 820
+    minimumHeight: 540
     visible: true
     title: "Puck"
     color: theme.background
@@ -19,11 +19,26 @@ ApplicationWindow {
     Material.foreground: theme.foreground
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
-    // 0 = Activity feed, 1 = Shortcuts (Apps & Shortcuts Master-Detail)
-    property int mode: 0
+
+    // 0 = Activity, 1 = Apps & Skills (default), 2 = Connection
+    property int mode: 1
     property string selectedProfileApp: ""
     property string profileSearch: ""
     readonly property bool typing: shortcutDialog.opened || skillDialog.opened || skillEditDialog.opened || puckIpDialog.opened || nameDialog.opened
+
+    // Apple macOS + Material 3 tonal surface tokens derived live from the active Omarchy theme.
+    // Guaranteed readable contrast and clean rounding even on zero-radius dark themes.
+    readonly property int cardRadius: Math.max(theme.radius, 12)
+    readonly property int ctrlRadius: Math.max(theme.radius, 8)
+    readonly property color railColor: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.03 : 0.03))
+    readonly property color surfaceColor: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.045 : 0.055))
+    readonly property color surfaceRaised: Qt.tint(theme.background, Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.07 : 0.09))
+    readonly property color hoverColor: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.06 : 0.075)
+    readonly property color hairlineColor: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, theme.light ? 0.12 : 0.09)
+    readonly property color accentTint: Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, theme.light ? 0.14 : 0.16)
+    readonly property color secondaryText: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.72)
+    readonly property color tertiaryText: Qt.rgba(theme.foreground.r, theme.foreground.g, theme.foreground.b, 0.50)
+    readonly property color dangerColor: theme.colors.red || "#ff453a"
 
     function filteredProfiles() {
         var list = backend.appProfiles
@@ -48,39 +63,95 @@ ApplicationWindow {
         }
         return list[0]
     }
-    readonly property color surfaceColor: theme.colors.lighter_background || theme.background
-    readonly property color borderColor: theme.colors.selection || (theme.light ? "#cbd5e1" : "#2e3440")
-    readonly property color mutedColor: theme.colors.muted || theme.colors.dark_foreground || theme.foreground
 
+    // Material 3 / macOS Button hierarchy: primary (filled), tonal (soft accent), secondary (outlined/filled), subtle (ghost)
     component ActionButton: Button {
         id: ctrl
         property bool primary: false
+        property bool tonal: false
         property bool subtle: false
-        implicitHeight: 36
+        property bool danger: false
+        implicitHeight: 34
         leftPadding: 14
         rightPadding: 14
         focusPolicy: Qt.NoFocus
-        Material.roundedScale: theme.radius
+        Material.roundedScale: win.ctrlRadius
         background: Rectangle {
-            radius: theme.radius
+            radius: win.ctrlRadius
             color: ctrl.primary
                 ? theme.accent
-                : (ctrl.subtle
-                    ? (ctrl.hovered ? win.borderColor : "transparent")
-                    : (ctrl.hovered ? win.borderColor : win.surfaceColor))
-            border.width: ctrl.primary || ctrl.subtle ? 0 : 1
-            border.color: win.borderColor
-            opacity: ctrl.down ? 0.82 : 1.0
+                : (ctrl.tonal
+                    ? (ctrl.hovered ? Qt.rgba(theme.accent.r, theme.accent.g, theme.accent.b, 0.24) : win.accentTint)
+                    : (ctrl.subtle
+                        ? (ctrl.hovered ? win.hoverColor : "transparent")
+                        : (ctrl.hovered ? win.surfaceRaised : win.surfaceColor)))
+            border.width: (ctrl.primary || ctrl.tonal || ctrl.subtle) ? 0 : 1
+            border.color: win.hairlineColor
+            opacity: ctrl.down ? 0.80 : 1.0
         }
         contentItem: Label {
             text: ctrl.text
             font.pixelSize: 13
-            font.weight: ctrl.primary ? Font.DemiBold : Font.Medium
-            color: ctrl.primary ? theme.accentForeground : theme.foreground
+            font.weight: (ctrl.primary || ctrl.tonal) ? Font.DemiBold : Font.Medium
+            color: ctrl.primary
+                ? theme.accentForeground
+                : (ctrl.tonal
+                    ? theme.accent
+                    : (ctrl.danger ? win.dangerColor : theme.foreground))
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
             elide: Text.ElideRight
         }
+    }
+
+    // Clean Navigation Rail Item (Material 3 Drawer / macOS Sidebar)
+    component NavItem: Button {
+        id: navBtn
+        property bool active: false
+        property string badge: ""
+        Layout.fillWidth: true
+        implicitHeight: 38
+        leftPadding: 12
+        rightPadding: 10
+        focusPolicy: Qt.NoFocus
+        background: Rectangle {
+            radius: win.ctrlRadius
+            color: navBtn.active ? win.accentTint : (navBtn.hovered ? win.hoverColor : "transparent")
+        }
+        contentItem: RowLayout {
+            spacing: 8
+            Label {
+                Layout.fillWidth: true
+                text: navBtn.text
+                font.pixelSize: 13
+                font.weight: navBtn.active ? Font.DemiBold : Font.Medium
+                color: navBtn.active ? theme.accent : theme.foreground
+                elide: Text.ElideRight
+            }
+            Rectangle {
+                visible: navBtn.badge !== ""
+                implicitWidth: Math.max(22, badgeLbl.implicitWidth + 10)
+                implicitHeight: 20
+                radius: 10
+                color: navBtn.active ? theme.accent : win.surfaceRaised
+                Label {
+                    id: badgeLbl
+                    anchors.centerIn: parent
+                    text: navBtn.badge
+                    font.pixelSize: 11
+                    font.weight: Font.DemiBold
+                    color: navBtn.active ? theme.accentForeground : win.secondaryText
+                }
+            }
+        }
+    }
+
+    // Clean Inset Grouped Card (Apple Settings / Material 3 Surface Container)
+    component InsetCard: Rectangle {
+        radius: win.cardRadius
+        color: win.surfaceColor
+        border.width: 1
+        border.color: win.hairlineColor
     }
 
     function bannerText(code) {
@@ -104,504 +175,456 @@ ApplicationWindow {
     Shortcut { sequence: "U"; enabled: !win.typing; onActivated: backend.copyUrl() }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: backend.copySecret() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.rotateSecret() }
-    Shortcut { sequence: "N"; enabled: !win.typing; onActivated: shortcutDialog.open() }
+    Shortcut { sequence: "N"; enabled: !win.typing; onActivated: shortcutDialog.openForApp("") }
     Shortcut { sequence: "K"; enabled: !win.typing; onActivated: skillDialog.open() }
     Shortcut { sequence: "1"; enabled: !win.typing; onActivated: win.mode = 0 }
     Shortcut { sequence: "2"; enabled: !win.typing; onActivated: win.mode = 1 }
+    Shortcut { sequence: "3"; enabled: !win.typing; onActivated: win.mode = 2 }
 
-    Item {
+    RowLayout {
         anchors.fill: parent
+        spacing: 0
         LayoutMirroring.enabled: win.rightToLeft
         LayoutMirroring.childrenInherit: true
 
-        RowLayout {
-            anchors.fill: parent
-            spacing: 0
+        // Single Clean Left Navigation Rail (macOS Settings / Material 3 Navigation Drawer)
+        Rectangle {
+            Layout.preferredWidth: 224
+            Layout.fillHeight: true
+            color: win.railColor
 
-            // Left control rail: bridge connection, pairing details, and quick controls.
-            Rectangle {
-                Layout.preferredWidth: 360
-                Layout.fillHeight: true
-                color: win.surfaceColor
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.margins: 14
+                spacing: 4
 
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.margins: 20
-                    spacing: 14
+                // Brand Header
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.bottomMargin: 14
+                    Layout.leftMargin: 4
+                    spacing: 10
 
-                    // Header & status badge
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 12
+                    Rectangle {
+                        width: 32
+                        height: 32
+                        radius: 16
+                        color: win.surfaceRaised
+                        border.width: 1
+                        border.color: backend.running ? theme.accent : win.hairlineColor
 
-                        Rectangle {
-                            Layout.preferredWidth: 42
-                            Layout.preferredHeight: 42
-                            radius: 21
-                            color: backend.running ? theme.accent : win.borderColor
-
-                            Row {
-                                anchors.centerIn: parent
-                                spacing: 6
-                                Rectangle {
-                                    width: 6
-                                    height: 11
-                                    radius: 3
-                                    color: backend.running ? theme.accentForeground : theme.foreground
-                                }
-                                Rectangle {
-                                    width: 6
-                                    height: 11
-                                    radius: 3
-                                    color: backend.running ? theme.accentForeground : theme.foreground
-                                }
+                        Row {
+                            anchors.centerIn: parent
+                            spacing: 4
+                            Rectangle {
+                                width: 4
+                                height: 9
+                                radius: 2
+                                color: backend.running ? theme.accent : win.secondaryText
+                            }
+                            Rectangle {
+                                width: 4
+                                height: 9
+                                radius: 2
+                                color: backend.running ? theme.accent : win.secondaryText
                             }
                         }
+                    }
 
-                        ColumnLayout {
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 1
+
+                        Label {
                             Layout.fillWidth: true
-                            spacing: 2
+                            text: "Puck"
+                            font.pixelSize: 16
+                            font.weight: Font.DemiBold
+                            elide: Text.ElideRight
+                        }
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: "Puck"
-                                font.pixelSize: 20
-                                font.bold: true
-                                elide: Text.ElideRight
+                        Label {
+                            objectName: "machineNameLabel"
+                            Layout.fillWidth: true
+                            text: backend.machineName
+                            font.pixelSize: 12
+                            color: win.secondaryText
+                            elide: Text.ElideRight
+                        }
+                    }
+                }
+
+                Label {
+                    Layout.leftMargin: 10
+                    Layout.bottomMargin: 4
+                    text: qsTr("WORKSPACE")
+                    font.pixelSize: 10
+                    font.weight: Font.DemiBold
+                    font.letterSpacing: 1
+                    color: win.tertiaryText
+                }
+
+                NavItem {
+                    id: shortcutsTab
+                    objectName: "shortcutsTab"
+                    text: qsTr("Apps & Skills")
+                    active: win.mode === 1
+                    badge: backend.appProfiles.length > 0 ? String(backend.appProfiles.length) : ""
+                    onClicked: win.mode = 1
+                }
+
+                NavItem {
+                    id: activityTab
+                    objectName: "activityTab"
+                    text: qsTr("Activity")
+                    active: win.mode === 0
+                    badge: backend.requestCount > 0 ? String(backend.requestCount) : ""
+                    onClicked: win.mode = 0
+                }
+
+                NavItem {
+                    id: connectionTab
+                    objectName: "connectionTab"
+                    text: qsTr("Connection")
+                    active: win.mode === 2
+                    onClicked: win.mode = 2
+                }
+
+                Item { Layout.fillHeight: true }
+
+                // Compact Status & Quick Restart Footer
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: footCol.implicitHeight + 16
+                    radius: win.ctrlRadius
+                    color: win.surfaceColor
+                    border.width: 1
+                    border.color: win.hairlineColor
+
+                    ColumnLayout {
+                        id: footCol
+                        anchors.fill: parent
+                        anchors.margins: 10
+                        spacing: 8
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 7
+
+                            Rectangle {
+                                width: 8
+                                height: 8
+                                radius: 4
+                                color: backend.running ? theme.accent : win.tertiaryText
                             }
 
                             Label {
                                 objectName: "statusLabel"
                                 Layout.fillWidth: true
                                 text: backend.backgroundRunning
-                                    ? qsTr("Background service · port %1").arg(backend.port)
+                                    ? qsTr("Service · :%1").arg(backend.port)
                                     : (backend.running
-                                        ? qsTr("Listening on port %1").arg(backend.port)
-                                        : qsTr("Bridge stopped"))
+                                        ? qsTr("Listening · :%1").arg(backend.port)
+                                        : qsTr("Stopped"))
                                 font.pixelSize: 12
-                                color: backend.running ? theme.accent : win.mutedColor
+                                font.weight: Font.Medium
+                                color: backend.running ? theme.foreground : win.secondaryText
                                 elide: Text.ElideRight
                             }
                         }
-                    }
 
-                    Label {
-                        Layout.fillWidth: true
-                        visible: backend.statusError !== ""
-                        text: backend.statusError
-                        color: theme.colors.red || theme.accent
-                        wrapMode: Text.Wrap
-                        font.pixelSize: 12
-                    }
-
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        ActionButton {
-                            id: toggleButton
-                            objectName: "toggleButton"
+                        Label {
                             Layout.fillWidth: true
-                            text: backend.running ? qsTr("Stop Bridge") : qsTr("Start Bridge")
-                            primary: !backend.running
-                            onClicked: backend.toggleServer()
+                            visible: backend.statusError !== ""
+                            text: backend.statusError
+                            color: win.dangerColor
+                            wrapMode: Text.Wrap
+                            font.pixelSize: 11
                         }
 
-                        ActionButton {
-                            id: restartButton
-                            objectName: "restartButton"
-                            text: qsTr("Restart")
-                            onClicked: backend.restartBridge()
-                        }
-                    }
-
-                    // Pairing info card
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: pairCol.implicitHeight + 24
-                        radius: theme.radius
-                        color: theme.background
-                        border.width: 1
-                        border.color: win.borderColor
-
-                        ColumnLayout {
-                            id: pairCol
-                            anchors.fill: parent
-                            anchors.margins: 12
-                            spacing: 10
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                Label {
-                                    objectName: "machineNameLabel"
-                                    Layout.fillWidth: true
-                                    text: backend.machineName
-                                    font.pixelSize: 13
-                                    font.bold: true
-                                    elide: Text.ElideRight
-                                }
-
-                                ActionButton {
-                                    text: qsTr("Rename")
-                                    subtle: true
-                                    implicitHeight: 28
-                                    onClicked: nameDialog.open()
-                                }
-                            }
-
-                            Label {
-                                objectName: "urlLabel"
-                                Layout.fillWidth: true
-                                text: backend.bridgeUrl
-                                font.pixelSize: 12
-                                elide: Text.ElideMiddle
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                ActionButton {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Copy URL")
-                                    onClicked: backend.copyUrl()
-                                }
-
-                                ActionButton {
-                                    Layout.fillWidth: true
-                                    text: qsTr("Copy Secret")
-                                    onClicked: backend.copySecret()
-                                }
-                            }
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: 8
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: backend.maskedSecret
-                                    font.pixelSize: 11
-                                    color: win.mutedColor
-                                    elide: Text.ElideRight
-                                }
-
-                                ActionButton {
-                                    text: qsTr("Rotate")
-                                    subtle: true
-                                    implicitHeight: 30
-                                    onClicked: backend.rotateSecret()
-                                }
-                            }
-                        }
-                    }
-
-                    // Live Hyprland context card
-                    Rectangle {
-                        Layout.fillWidth: true
-                        implicitHeight: ctxCol.implicitHeight + 24
-                        radius: theme.radius
-                        color: theme.background
-                        border.width: 1
-                        border.color: win.borderColor
-
-                        ColumnLayout {
-                            id: ctxCol
-                            anchors.fill: parent
-                            anchors.margins: 12
+                        RowLayout {
+                            Layout.fillWidth: true
                             spacing: 6
 
-                            Label {
+                            ActionButton {
+                                id: toggleButton
+                                objectName: "toggleButton"
                                 Layout.fillWidth: true
-                                text: qsTr("Desktop Context")
-                                font.pixelSize: 12
-                                font.bold: true
-                                color: win.mutedColor
+                                implicitHeight: 28
+                                leftPadding: 8
+                                rightPadding: 8
+                                subtle: backend.running
+                                tonal: !backend.running
+                                text: backend.running ? qsTr("Stop") : qsTr("Start")
+                                onClicked: backend.toggleServer()
                             }
 
-                            Label {
-                                objectName: "contextWindow"
+                            ActionButton {
+                                id: restartButton
+                                objectName: "restartButton"
                                 Layout.fillWidth: true
-                                text: backend.activeWindowClass !== ""
-                                    ? qsTr("Workspace %1 · %2").arg(backend.activeWorkspace).arg(backend.activeWindowClass)
-                                    : qsTr("Workspace %1").arg(backend.activeWorkspace)
-                                font.pixelSize: 13
-                                elide: Text.ElideRight
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                visible: backend.activeWindowTitle !== ""
-                                text: backend.activeWindowTitle
-                                font.pixelSize: 11
-                                color: win.mutedColor
-                                elide: Text.ElideRight
+                                implicitHeight: 28
+                                leftPadding: 8
+                                rightPadding: 8
+                                subtle: true
+                                text: qsTr("Restart")
+                                onClicked: backend.restartBridge()
                             }
                         }
                     }
+                }
 
-                    // Quick test & utility actions
+                Label {
+                    Layout.topMargin: 6
+                    Layout.leftMargin: 6
+                    text: qsTr("Press ? for shortcuts")
+                    font.pixelSize: 11
+                    color: win.tertiaryText
+                }
+            }
+        }
+
+        // Hairline Rail Divider
+        Rectangle {
+            Layout.preferredWidth: 1
+            Layout.fillHeight: true
+            color: win.hairlineColor
+        }
+
+        // Main Content Canvas
+        StackLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: win.mode
+
+            // =====================================================================
+            // PAGE 0: ACTIVITY FEED
+            // =====================================================================
+            Item {
+                Item {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: Math.min(parent.width - 56, 780)
+
                     ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 8
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            ActionButton {
-                                Layout.fillWidth: true
-                                text: qsTr("Test Toast")
-                                onClicked: backend.runAction("notify", "Puck bridge ready")
-                            }
-
-                            ActionButton {
-                                Layout.fillWidth: true
-                                text: qsTr("Copy UFW")
-                                onClicked: backend.copyFirewallRule()
-                            }
-                        }
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: 8
-
-                            ActionButton {
-                                Layout.fillWidth: true
-                                text: backend.puckIp !== "" ? qsTr("Puck Console") : qsTr("Set Puck IP")
-                                onClicked: backend.puckIp !== "" ? backend.openPuckConsole() : puckIpDialog.open()
-                            }
-
-                            ActionButton {
-                                visible: backend.puckIp !== ""
-                                text: qsTr("IP")
-                                onClicked: puckIpDialog.open()
-                            }
-                        }
-                    }
-
-                    Item { Layout.fillHeight: true }
-
-                    Label {
-                        objectName: "bannerLabel"
-                        Layout.fillWidth: true
-                        visible: backend.banner !== ""
-                        text: win.bannerText(backend.banner)
-                        color: theme.accent
-                        font.pixelSize: 12
-                        font.bold: true
-                        elide: Text.ElideRight
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: qsTr("Press ? for shortcuts")
-                        font.pixelSize: 11
-                        color: win.mutedColor
-                    }
-                }
-            }
-
-            Rectangle {
-                Layout.preferredWidth: 1
-                Layout.fillHeight: true
-                color: win.borderColor
-                opacity: 0.6
-            }
-
-            // Right main pane: Activity feed & Shortcuts manager
-            ColumnLayout {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                spacing: 0
-
-                // Mode bar
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 60
-                    color: theme.background
-
-                    RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 24
-                        anchors.rightMargin: 24
-                        spacing: 10
+                        anchors.topMargin: 28
+                        anchors.bottomMargin: 24
+                        spacing: 18
 
-                        ActionButton {
-                            id: activityTab
-                            objectName: "activityTab"
-                            text: qsTr("Activity (%Ln)", "", backend.requestCount)
-                            primary: win.mode === 0
-                            subtle: win.mode !== 0
-                            onClicked: win.mode = 0
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 12
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 3
+
+                                Label {
+                                    text: qsTr("Activity")
+                                    font.pixelSize: 22
+                                    font.weight: Font.DemiBold
+                                }
+                                Label {
+                                    text: qsTr("Live commands received from Puck OS over your local network.")
+                                    font.pixelSize: 13
+                                    color: win.secondaryText
+                                }
+                            }
+
+                            ActionButton {
+                                visible: backend.activity.length > 0
+                                text: qsTr("Clear")
+                                subtle: true
+                                onClicked: backend.clearActivity()
+                            }
                         }
 
-                        ActionButton {
-                            id: shortcutsTab
-                            objectName: "shortcutsTab"
-                            text: qsTr("Shortcuts")
-                            primary: win.mode === 1
-                            subtle: win.mode !== 1
-                            onClicked: win.mode = 1
-                        }
-
-                        Item { Layout.fillWidth: true }
-
-                        ActionButton {
-                            visible: win.mode === 0 && backend.activity.length > 0
-                            text: qsTr("Clear")
-                            subtle: true
-                            onClicked: backend.clearActivity()
-                        }
-
-                        ActionButton {
-                            id: attachSkillButton
-                            objectName: "attachSkillButton"
-                            visible: win.mode === 1
-                            text: qsTr("Attach Skill")
-                            onClicked: skillDialog.open()
-                        }
-
-                        ActionButton {
-                            id: addShortcutButton
-                            objectName: "addShortcutButton"
-                            visible: win.mode === 1
-                            text: qsTr("New Shortcut")
-                            primary: true
-                            onClicked: shortcutDialog.open()
-                        }
-                    }
-                }
-
-                Rectangle {
-                    Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: win.borderColor
-                    opacity: 0.6
-                }
-
-                StackLayout {
-                    Layout.fillWidth: true
-                    Layout.fillHeight: true
-                    currentIndex: win.mode
-
-                    // Page 0: Live Puck activity feed
-                    Item {
-                        ListView {
-                            id: activityList
-                            objectName: "activityList"
-                            anchors.fill: parent
-                            anchors.margins: 20
+                        InsetCard {
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
                             clip: true
-                            spacing: 8
-                            model: backend.activity
-                            delegate: Rectangle {
-                                required property var modelData
-                                width: ListView.view.width
-                                height: rowCol.implicitHeight + 20
-                                radius: theme.radius
-                                color: win.surfaceColor
-                                border.width: 1
-                                border.color: win.borderColor
 
-                                ColumnLayout {
-                                    id: rowCol
-                                    anchors.fill: parent
-                                    anchors.margins: 10
-                                    spacing: 4
+                            ListView {
+                                id: activityList
+                                objectName: "activityList"
+                                anchors.fill: parent
+                                clip: true
+                                model: backend.activity
+                                delegate: Item {
+                                    required property var modelData
+                                    required property int index
+                                    width: ListView.view.width
+                                    height: actRow.implicitHeight + 24
+
+                                    Rectangle {
+                                        visible: index > 0
+                                        anchors.top: parent.top
+                                        anchors.left: parent.left
+                                        anchors.right: parent.right
+                                        anchors.leftMargin: 16
+                                        anchors.rightMargin: 16
+                                        height: 1
+                                        color: win.hairlineColor
+                                    }
 
                                     RowLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 8
+                                        id: actRow
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 16
+                                        anchors.rightMargin: 16
+                                        anchors.topMargin: 12
+                                        anchors.bottomMargin: 12
+                                        spacing: 12
 
-                                        Label {
-                                            text: modelData.action + (modelData.arg ? " " + modelData.arg : "")
-                                            font.bold: true
-                                            font.pixelSize: 13
-                                            Layout.fillWidth: true
-                                            elide: Text.ElideRight
+                                        Rectangle {
+                                            width: 8
+                                            height: 8
+                                            radius: 4
+                                            color: modelData.ok ? theme.accent : win.dangerColor
                                         }
 
-                                        Label {
-                                            text: modelData.ok ? qsTr("OK") : qsTr("Error")
-                                            font.pixelSize: 11
-                                            font.bold: true
-                                            color: modelData.ok ? theme.accent : (theme.colors.red || theme.foreground)
+                                        ColumnLayout {
+                                            Layout.fillWidth: true
+                                            spacing: 2
+
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.action + (modelData.arg ? " · " + modelData.arg : "")
+                                                font.pixelSize: 13
+                                                font.weight: Font.DemiBold
+                                                elide: Text.ElideRight
+                                            }
+                                            Label {
+                                                Layout.fillWidth: true
+                                                text: modelData.message + " · " + modelData.source
+                                                font.pixelSize: 12
+                                                color: win.secondaryText
+                                                elide: Text.ElideRight
+                                            }
                                         }
 
                                         Label {
                                             text: modelData.time
                                             font.pixelSize: 11
-                                            color: win.mutedColor
+                                            color: win.tertiaryText
                                         }
-                                    }
-
-                                    Label {
-                                        Layout.fillWidth: true
-                                        text: modelData.message + " · " + modelData.source
-                                        font.pixelSize: 12
-                                        color: win.mutedColor
-                                        wrapMode: Text.Wrap
                                     }
                                 }
                             }
-                        }
 
-                        ColumnLayout {
-                            anchors.centerIn: parent
-                            width: Math.min(parent.width - 64, 420)
-                            visible: activityList.count === 0
-                            spacing: 10
+                            ColumnLayout {
+                                anchors.centerIn: parent
+                                width: Math.min(parent.width - 64, 380)
+                                visible: activityList.count === 0
+                                spacing: 8
 
-                            Label {
-                                Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                text: qsTr("Ready for Puck OS")
-                                font.pixelSize: 20
-                                font.bold: true
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                horizontalAlignment: Text.AlignHCenter
-                                wrapMode: Text.Wrap
-                                text: qsTr("Copy the Bridge URL and Secret into Puck Console, then ask SI Puck to control workspaces, media, volume, themes, or shortcuts.")
-                                color: win.mutedColor
+                                Label {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    text: qsTr("No activity yet")
+                                    font.pixelSize: 16
+                                    font.weight: Font.DemiBold
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    wrapMode: Text.Wrap
+                                    text: qsTr("Voice actions sent from SI Puck to this computer will appear here in real time.")
+                                    font.pixelSize: 13
+                                    color: win.secondaryText
+                                }
                             }
                         }
                     }
+                }
+            }
 
-                    // Page 1: Master-Detail Apps, Skills & Shortcuts (scales cleanly to 100+ apps)
-                    Item {
-                        id: shortcutsPage
-                        readonly property var activeProf: {
-                            var _d = backend.appProfiles
-                            return win.currentProfile()
+            // =====================================================================
+            // PAGE 1: APPS & SKILLS (Master-Detail, Constrained Readable Width)
+            // =====================================================================
+            Item {
+                id: shortcutsPage
+                readonly property var activeProf: {
+                    var _d = backend.appProfiles
+                    return win.currentProfile()
+                }
+
+                Item {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    width: Math.min(parent.width - 56, 940)
+
+                    ColumnLayout {
+                        anchors.fill: parent
+                        anchors.topMargin: 28
+                        anchors.bottomMargin: 24
+                        spacing: 18
+
+                        // Single Page Header (ONE primary button — ZERO duplicate actions)
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 10
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 3
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Apps & Skills")
+                                    font.pixelSize: 22
+                                    font.weight: Font.DemiBold
+                                }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: qsTr("Organize keyboard shortcuts and SKILL.md capabilities by application.")
+                                    font.pixelSize: 13
+                                    color: win.secondaryText
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            ActionButton {
+                                id: attachSkillButton
+                                objectName: "attachSkillButton"
+                                text: qsTr("Attach Skill")
+                                onClicked: skillDialog.open()
+                            }
+
+                            ActionButton {
+                                id: addShortcutButton
+                                objectName: "addShortcutButton"
+                                text: qsTr("New Shortcut")
+                                primary: true
+                                onClicked: shortcutDialog.openForCurrent()
+                            }
                         }
 
+                        // Clean 2-Column Master-Detail Workspace inside constrained width
                         RowLayout {
-                            anchors.fill: parent
-                            spacing: 0
+                            Layout.fillWidth: true
+                            Layout.fillHeight: true
+                            spacing: 16
 
-                            // Left Column: Searchable scrollable App Profiles list
-                            Rectangle {
-                                Layout.preferredWidth: 215
+                            // Left: Scrollable App Profiles List (scales cleanly to 100+ apps)
+                            InsetCard {
+                                Layout.preferredWidth: 230
                                 Layout.fillHeight: true
-                                color: win.surfaceColor
 
                                 ColumnLayout {
                                     anchors.fill: parent
-                                    anchors.margins: 12
-                                    spacing: 10
+                                    anchors.margins: 10
+                                    spacing: 8
 
                                     TextField {
                                         id: appSearchField
                                         objectName: "appSearchField"
                                         Layout.fillWidth: true
                                         implicitHeight: 36
-                                        placeholderText: qsTr("Search apps...")
+                                        placeholderText: qsTr("Filter apps...")
                                         onTextChanged: win.profileSearch = text
                                     }
 
@@ -611,7 +634,7 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
                                         clip: true
-                                        spacing: 4
+                                        spacing: 2
                                         model: {
                                             var _d = backend.appProfiles
                                             var _q = win.profileSearch
@@ -624,11 +647,9 @@ ApplicationWindow {
                                                 return cur !== null && cur.app === modelData.app
                                             }
                                             width: ListView.view.width
-                                            height: profRow.implicitHeight + 16
-                                            radius: theme.radius
-                                            color: isSel ? theme.background : (profMouse.containsMouse ? win.borderColor : "transparent")
-                                            border.width: isSel ? 1 : 0
-                                            border.color: isSel ? theme.accent : "transparent"
+                                            height: profRow.implicitHeight + 14
+                                            radius: win.ctrlRadius
+                                            color: isSel ? win.accentTint : (profMouse.containsMouse ? win.hoverColor : "transparent")
 
                                             MouseArea {
                                                 id: profMouse
@@ -641,7 +662,10 @@ ApplicationWindow {
                                             ColumnLayout {
                                                 id: profRow
                                                 anchors.fill: parent
-                                                anchors.margins: 8
+                                                anchors.leftMargin: 10
+                                                anchors.rightMargin: 10
+                                                anchors.topMargin: 7
+                                                anchors.bottomMargin: 7
                                                 spacing: 2
 
                                                 RowLayout {
@@ -652,7 +676,7 @@ ApplicationWindow {
                                                         Layout.fillWidth: true
                                                         text: modelData.app
                                                         font.pixelSize: 13
-                                                        font.bold: isSel
+                                                        font.weight: isSel ? Font.DemiBold : Font.Medium
                                                         color: isSel ? theme.accent : theme.foreground
                                                         elide: Text.ElideRight
                                                     }
@@ -671,7 +695,9 @@ ApplicationWindow {
                                                     text: {
                                                         var parts = []
                                                         if (modelData.shortcutCount > 0)
-                                                            parts.push(modelData.shortcutCount === 1 ? qsTr("1 shortcut") : qsTr("%1 shortcuts").arg(modelData.shortcutCount))
+                                                            parts.push(modelData.shortcutCount === 1
+                                                                ? qsTr("1 shortcut")
+                                                                : qsTr("%1 shortcuts").arg(modelData.shortcutCount))
                                                         if (modelData.skillAttached)
                                                             parts.push(qsTr("Skill (%1)").arg(modelData.skillCommands))
                                                         else if (modelData.skillFound)
@@ -679,7 +705,7 @@ ApplicationWindow {
                                                         return parts.length > 0 ? parts.join(" · ") : qsTr("No shortcuts")
                                                     }
                                                     font.pixelSize: 11
-                                                    color: win.mutedColor
+                                                    color: win.secondaryText
                                                     elide: Text.ElideRight
                                                 }
                                             }
@@ -688,182 +714,164 @@ ApplicationWindow {
                                 }
                             }
 
-                            Rectangle {
-                                Layout.preferredWidth: 1
-                                Layout.fillHeight: true
-                                color: win.borderColor
-                                opacity: 0.7
-                            }
-
-                            // Right Column: Selected App Detail (Skill + Shortcuts)
+                            // Right: Selected App Detail (Skill Card + Inset Grouped Shortcuts List)
                             Item {
                                 Layout.fillWidth: true
                                 Layout.fillHeight: true
 
                                 ColumnLayout {
-                                    id: detailCol
                                     anchors.fill: parent
-                                    anchors.margins: 20
                                     spacing: 14
                                     visible: shortcutsPage.activeProf !== null
 
-                                    // Selected App Header
+                                    // App Title Row (clean, no duplicate primary button)
                                     RowLayout {
                                         Layout.fillWidth: true
+                                        Layout.leftMargin: 2
                                         spacing: 10
 
-                                        ColumnLayout {
+                                        Label {
                                             Layout.fillWidth: true
-                                            spacing: 2
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: shortcutsPage.activeProf ? shortcutsPage.activeProf.app : ""
-                                                font.pixelSize: 18
-                                                font.bold: true
-                                                elide: Text.ElideRight
-                                            }
-
-                                            Label {
-                                                Layout.fillWidth: true
-                                                text: {
-                                                    var p = shortcutsPage.activeProf
-                                                    if (!p) return ""
-                                                    var sc = p.shortcutCount === 1 ? qsTr("1 shortcut") : qsTr("%1 shortcuts").arg(p.shortcutCount)
-                                                    if (p.skillAttached) return sc + " · " + qsTr("Skill attached")
-                                                    if (p.skillFound) return sc + " · " + qsTr("Skill file found")
-                                                    return sc
-                                                }
-                                                font.pixelSize: 12
-                                                color: win.mutedColor
-                                            }
+                                            text: shortcutsPage.activeProf ? shortcutsPage.activeProf.app : ""
+                                            font.pixelSize: 18
+                                            font.weight: Font.DemiBold
+                                            elide: Text.ElideRight
                                         }
 
-                                        ActionButton {
-                                            text: qsTr("+ New Shortcut")
-                                            implicitHeight: 34
-                                            onClicked: if (shortcutsPage.activeProf) shortcutDialog.openForApp(shortcutsPage.activeProf.app)
+                                        Label {
+                                            text: {
+                                                var p = shortcutsPage.activeProf
+                                                if (!p) return ""
+                                                return p.shortcutCount === 1
+                                                    ? qsTr("1 shortcut")
+                                                    : qsTr("%1 shortcuts").arg(p.shortcutCount)
+                                            }
+                                            font.pixelSize: 12
+                                            color: win.secondaryText
                                         }
                                     }
 
-                                    // Per-App Skill Profile Card
-                                    Rectangle {
+                                    // Skill Profile Card (subtle tonal elevation, tonal action instead of loud neon primary)
+                                    InsetCard {
                                         Layout.fillWidth: true
-                                        implicitHeight: appSkillCol.implicitHeight + 20
-                                        radius: theme.radius
-                                        color: win.surfaceColor
-                                        border.width: 1
-                                        border.color: (shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached) ? theme.accent : win.borderColor
+                                        implicitHeight: appSkillRow.implicitHeight + 24
 
-                                        ColumnLayout {
-                                            id: appSkillCol
+                                        RowLayout {
+                                            id: appSkillRow
                                             anchors.fill: parent
-                                            anchors.margins: 12
-                                            spacing: 6
+                                            anchors.margins: 14
+                                            spacing: 12
 
-                                            RowLayout {
+                                            ColumnLayout {
                                                 Layout.fillWidth: true
-                                                spacing: 8
+                                                spacing: 3
 
-                                                ColumnLayout {
+                                                Label {
                                                     Layout.fillWidth: true
-                                                    spacing: 2
-
-                                                    Label {
-                                                        Layout.fillWidth: true
-                                                        text: {
-                                                            var p = shortcutsPage.activeProf
-                                                            if (!p) return ""
-                                                            if (p.skillAttached)
-                                                                return qsTr("Skill: %1").arg(p.skillName) + " · " + qsTr("%1 commands").arg(p.skillCommands)
-                                                            if (p.skillFound)
-                                                                return qsTr("Skill file found: %1").arg(p.skillName)
-                                                            return qsTr("No SKILL.md attached")
-                                                        }
-                                                        font.pixelSize: 13
-                                                        font.bold: true
-                                                        color: (shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached) ? theme.accent : theme.foreground
-                                                        elide: Text.ElideRight
+                                                    text: {
+                                                        var p = shortcutsPage.activeProf
+                                                        if (!p) return ""
+                                                        if (p.skillAttached)
+                                                            return qsTr("Skill: %1").arg(p.skillName) + " · " + qsTr("%1 commands").arg(p.skillCommands)
+                                                        if (p.skillFound)
+                                                            return qsTr("Skill file found: %1").arg(p.skillName)
+                                                        return qsTr("No SKILL.md attached")
                                                     }
+                                                    font.pixelSize: 13
+                                                    font.weight: Font.DemiBold
+                                                    color: (shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached) ? theme.accent : theme.foreground
+                                                    elide: Text.ElideRight
+                                                }
 
-                                                    Label {
-                                                        Layout.fillWidth: true
-                                                        text: {
-                                                            var p = shortcutsPage.activeProf
-                                                            if (!p) return ""
-                                                            if (p.skillAttached)
-                                                                return p.skillPrefixes !== ""
-                                                                    ? qsTr("Allowed CLI: %1").arg(p.skillPrefixes)
-                                                                    : p.skillPath
-                                                            if (p.skillFound)
-                                                                return qsTr("%1 commands ready for Voice AI").arg(p.skillCommands)
-                                                            return qsTr("Attach a SKILL.md so SI Puck's LLM can run this app's CLI commands.")
-                                                        }
-                                                        font.pixelSize: 11
-                                                        color: win.mutedColor
-                                                        elide: Text.ElideRight
+                                                Label {
+                                                    Layout.fillWidth: true
+                                                    text: {
+                                                        var p = shortcutsPage.activeProf
+                                                        if (!p) return ""
+                                                        if (p.skillAttached)
+                                                            return p.skillPrefixes !== ""
+                                                                ? qsTr("Allowed CLI: %1").arg(p.skillPrefixes)
+                                                                : p.skillPath
+                                                        if (p.skillFound)
+                                                            return qsTr("%1 commands ready for Voice AI").arg(p.skillCommands)
+                                                        return qsTr("Attach a SKILL.md so SI Puck can run this app's CLI commands.")
                                                     }
+                                                    font.pixelSize: 12
+                                                    color: win.secondaryText
+                                                    elide: Text.ElideRight
                                                 }
+                                            }
 
-                                                ActionButton {
-                                                    visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached)
-                                                    text: qsTr("Edit Skill")
-                                                    implicitHeight: 30
-                                                    onClicked: if (shortcutsPage.activeProf) skillEditDialog.openForProfile(shortcutsPage.activeProf)
-                                                }
+                                            ActionButton {
+                                                visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached)
+                                                text: qsTr("Inspect & Edit")
+                                                tonal: true
+                                                implicitHeight: 30
+                                                onClicked: if (shortcutsPage.activeProf) skillEditDialog.openForProfile(shortcutsPage.activeProf)
+                                            }
 
-                                                ActionButton {
-                                                    visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached)
-                                                    text: qsTr("Detach")
-                                                    subtle: true
-                                                    implicitHeight: 30
-                                                    onClicked: if (shortcutsPage.activeProf) backend.detachSkill(shortcutsPage.activeProf.skillName)
-                                                }
+                                            ActionButton {
+                                                visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached)
+                                                text: qsTr("Detach")
+                                                subtle: true
+                                                implicitHeight: 30
+                                                onClicked: if (shortcutsPage.activeProf) backend.detachSkill(shortcutsPage.activeProf.skillName)
+                                            }
 
-                                                ActionButton {
-                                                    visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillFound && !shortcutsPage.activeProf.skillAttached)
-                                                    text: qsTr("Attach Skill")
-                                                    primary: true
-                                                    implicitHeight: 30
-                                                    onClicked: if (shortcutsPage.activeProf) backend.attachSkill(shortcutsPage.activeProf.skillPath, shortcutsPage.activeProf.app)
-                                                }
+                                            ActionButton {
+                                                visible: !!(shortcutsPage.activeProf && shortcutsPage.activeProf.skillFound && !shortcutsPage.activeProf.skillAttached)
+                                                text: qsTr("Attach")
+                                                tonal: true
+                                                implicitHeight: 30
+                                                onClicked: if (shortcutsPage.activeProf) backend.attachSkill(shortcutsPage.activeProf.skillPath, shortcutsPage.activeProf.app)
+                                            }
 
-                                                ActionButton {
-                                                    visible: !!(shortcutsPage.activeProf && !shortcutsPage.activeProf.skillFound && !shortcutsPage.activeProf.skillAttached)
-                                                    text: qsTr("Attach Skill")
-                                                    subtle: true
-                                                    implicitHeight: 30
-                                                    onClicked: skillDialog.open()
-                                                }
+                                            ActionButton {
+                                                visible: !!(shortcutsPage.activeProf && !shortcutsPage.activeProf.skillFound && !shortcutsPage.activeProf.skillAttached)
+                                                text: qsTr("Link File...")
+                                                subtle: true
+                                                implicitHeight: 30
+                                                onClicked: skillDialog.open()
                                             }
                                         }
                                     }
 
-                                    // Shortcuts List for Selected App
-                                    Item {
+                                    // Unified Inset-Grouped Shortcuts List (Hairline dividers, NOT box-per-row wireframe!)
+                                    InsetCard {
                                         Layout.fillWidth: true
                                         Layout.fillHeight: true
+                                        clip: true
 
                                         ListView {
                                             id: shortcutsList
                                             objectName: "shortcutsList"
                                             anchors.fill: parent
                                             clip: true
-                                            spacing: 8
                                             model: shortcutsPage.activeProf ? shortcutsPage.activeProf.shortcuts : []
-                                            delegate: Rectangle {
+                                            delegate: Item {
                                                 required property var modelData
+                                                required property int index
                                                 width: ListView.view.width
-                                                height: scRow.implicitHeight + 18
-                                                radius: theme.radius
-                                                color: win.surfaceColor
-                                                border.width: 1
-                                                border.color: win.borderColor
+                                                height: scRow.implicitHeight + 24
+
+                                                Rectangle {
+                                                    visible: index > 0
+                                                    anchors.top: parent.top
+                                                    anchors.left: parent.left
+                                                    anchors.right: parent.right
+                                                    anchors.leftMargin: 16
+                                                    anchors.rightMargin: 16
+                                                    height: 1
+                                                    color: win.hairlineColor
+                                                }
 
                                                 RowLayout {
                                                     id: scRow
                                                     anchors.fill: parent
-                                                    anchors.margins: 10
+                                                    anchors.leftMargin: 16
+                                                    anchors.rightMargin: 12
+                                                    anchors.topMargin: 12
+                                                    anchors.bottomMargin: 12
                                                     spacing: 8
 
                                                     ColumnLayout {
@@ -873,7 +881,7 @@ ApplicationWindow {
                                                         Label {
                                                             Layout.fillWidth: true
                                                             text: modelData.name
-                                                            font.bold: true
+                                                            font.weight: Font.DemiBold
                                                             font.pixelSize: 14
                                                             elide: Text.ElideRight
                                                         }
@@ -882,28 +890,36 @@ ApplicationWindow {
                                                             Layout.fillWidth: true
                                                             text: modelData.shortCommand
                                                             font.pixelSize: 12
-                                                            color: win.mutedColor
+                                                            color: win.secondaryText
                                                             elide: Text.ElideRight
                                                         }
                                                     }
 
                                                     ActionButton {
                                                         text: qsTr("Run")
-                                                        implicitHeight: 30
+                                                        tonal: true
+                                                        implicitHeight: 28
+                                                        leftPadding: 12
+                                                        rightPadding: 12
                                                         onClicked: backend.runAction("shortcut", modelData.name)
                                                     }
 
                                                     ActionButton {
                                                         text: qsTr("Edit")
                                                         subtle: true
-                                                        implicitHeight: 30
+                                                        implicitHeight: 28
+                                                        leftPadding: 10
+                                                        rightPadding: 10
                                                         onClicked: shortcutDialog.openForEdit(modelData)
                                                     }
 
                                                     ActionButton {
                                                         text: qsTr("Remove")
                                                         subtle: true
-                                                        implicitHeight: 30
+                                                        danger: true
+                                                        implicitHeight: 28
+                                                        leftPadding: 10
+                                                        rightPadding: 10
                                                         onClicked: backend.removeShortcut(modelData.name)
                                                     }
                                                 }
@@ -912,7 +928,7 @@ ApplicationWindow {
 
                                         ColumnLayout {
                                             anchors.centerIn: parent
-                                            width: Math.min(parent.width - 32, 340)
+                                            width: Math.min(parent.width - 48, 340)
                                             visible: shortcutsList.count === 0
                                             spacing: 8
 
@@ -920,8 +936,8 @@ ApplicationWindow {
                                                 Layout.fillWidth: true
                                                 horizontalAlignment: Text.AlignHCenter
                                                 text: qsTr("No pinned shortcuts yet")
-                                                font.pixelSize: 14
-                                                font.bold: true
+                                                font.pixelSize: 15
+                                                font.weight: Font.DemiBold
                                             }
 
                                             Label {
@@ -929,10 +945,10 @@ ApplicationWindow {
                                                 horizontalAlignment: Text.AlignHCenter
                                                 wrapMode: Text.Wrap
                                                 text: (shortcutsPage.activeProf && shortcutsPage.activeProf.skillAttached)
-                                                    ? qsTr("SI Puck can already run all %1 skill commands by voice, or click + New Shortcut / Edit Skill to pin one.").arg(shortcutsPage.activeProf.skillCommands)
-                                                    : qsTr("Click + New Shortcut or press N to add a keyboard shortcut or command for this app.")
-                                                font.pixelSize: 12
-                                                color: win.mutedColor
+                                                    ? qsTr("SI Puck can already run all %1 skill commands by voice, or click Inspect & Edit to pin any command.").arg(shortcutsPage.activeProf.skillCommands)
+                                                    : qsTr("Click New Shortcut to add a keyboard shortcut or command for this app.")
+                                                font.pixelSize: 13
+                                                color: win.secondaryText
                                             }
                                         }
                                     }
@@ -942,7 +958,215 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     visible: shortcutsPage.activeProf === null
                                     text: qsTr("Press N to add a shortcut or K to attach a skill")
-                                    color: win.mutedColor
+                                    color: win.secondaryText
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // =====================================================================
+            // PAGE 2: CONNECTION & SETUP (macOS System Settings Inset Grouped Lists)
+            // =====================================================================
+            Flickable {
+                contentWidth: width
+                contentHeight: connContainer.implicitHeight + 56
+                clip: true
+
+                ColumnLayout {
+                    id: connContainer
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    anchors.top: parent.top
+                    anchors.topMargin: 28
+                    width: Math.min(parent.width - 56, 720)
+                    spacing: 16
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 3
+
+                        Label {
+                            text: qsTr("Connection")
+                            font.pixelSize: 22
+                            font.weight: Font.DemiBold
+                        }
+                        Label {
+                            text: qsTr("Pairing credentials, LAN bridge service, and Puck OS settings for this computer.")
+                            font.pixelSize: 13
+                            color: win.secondaryText
+                        }
+                    }
+
+                    // Section 1: This Computer & Pairing
+                    Label {
+                        Layout.topMargin: 4
+                        Layout.leftMargin: 4
+                        text: qsTr("PAIRING & IDENTITY")
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.8
+                        color: win.tertiaryText
+                    }
+
+                    InsetCard {
+                        Layout.fillWidth: true
+                        implicitHeight: pairGroup.implicitHeight
+
+                        ColumnLayout {
+                            id: pairGroup
+                            anchors.fill: parent
+                            spacing: 0
+
+                            // Machine Name Row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.margins: 14
+                                spacing: 12
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { Layout.fillWidth: true; text: qsTr("Machine Name"); font.pixelSize: 14; font.weight: Font.Medium }
+                                    Label { Layout.fillWidth: true; text: backend.machineName; font.pixelSize: 12; color: win.secondaryText }
+                                }
+                                ActionButton {
+                                    text: qsTr("Rename")
+                                    onClicked: nameDialog.open()
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; height: 1; color: win.hairlineColor }
+
+                            // Bridge URL Row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.margins: 14
+                                spacing: 12
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { Layout.fillWidth: true; text: qsTr("Bridge URL"); font.pixelSize: 14; font.weight: Font.Medium }
+                                    Label {
+                                        objectName: "urlLabel"
+                                        Layout.fillWidth: true
+                                        text: backend.bridgeUrl
+                                        font.pixelSize: 12
+                                        color: win.secondaryText
+                                        elide: Text.ElideMiddle
+                                    }
+                                }
+                                ActionButton {
+                                    text: qsTr("Copy URL")
+                                    onClicked: backend.copyUrl()
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; height: 1; color: win.hairlineColor }
+
+                            // Bridge Secret Row
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.margins: 14
+                                spacing: 10
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { Layout.fillWidth: true; text: qsTr("Bridge Secret"); font.pixelSize: 14; font.weight: Font.Medium }
+                                    Label { Layout.fillWidth: true; text: backend.maskedSecret; font.pixelSize: 12; color: win.secondaryText }
+                                }
+                                ActionButton {
+                                    text: qsTr("Copy Secret")
+                                    tonal: true
+                                    onClicked: backend.copySecret()
+                                }
+                                ActionButton {
+                                    text: qsTr("Rotate")
+                                    subtle: true
+                                    onClicked: backend.rotateSecret()
+                                }
+                            }
+                        }
+                    }
+
+                    // Section 2: Puck Device & Firewall
+                    Label {
+                        Layout.topMargin: 4
+                        Layout.leftMargin: 4
+                        text: qsTr("PUCK DEVICE & NETWORK")
+                        font.pixelSize: 11
+                        font.weight: Font.DemiBold
+                        font.letterSpacing: 0.8
+                        color: win.tertiaryText
+                    }
+
+                    InsetCard {
+                        Layout.fillWidth: true
+                        implicitHeight: netGroup.implicitHeight
+
+                        ColumnLayout {
+                            id: netGroup
+                            anchors.fill: parent
+                            spacing: 0
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.margins: 14
+                                spacing: 10
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { Layout.fillWidth: true; text: qsTr("Puck LAN IP"); font.pixelSize: 14; font.weight: Font.Medium }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: backend.puckIp !== "" ? backend.puckIp : qsTr("Not set")
+                                        font.pixelSize: 12
+                                        color: win.secondaryText
+                                    }
+                                }
+                                ActionButton {
+                                    visible: backend.puckIp !== ""
+                                    text: qsTr("Puck Console")
+                                    onClicked: backend.openPuckConsole()
+                                }
+                                ActionButton {
+                                    text: qsTr("Set IP")
+                                    onClicked: puckIpDialog.open()
+                                }
+                            }
+
+                            Rectangle { Layout.fillWidth: true; Layout.leftMargin: 14; Layout.rightMargin: 14; height: 1; color: win.hairlineColor }
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Layout.margins: 14
+                                spacing: 10
+
+                                ColumnLayout {
+                                    Layout.fillWidth: true
+                                    spacing: 2
+                                    Label { Layout.fillWidth: true; text: qsTr("Desktop Context"); font.pixelSize: 14; font.weight: Font.Medium }
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: backend.activeWindowClass !== ""
+                                            ? qsTr("Workspace %1 · %2").arg(backend.activeWorkspace).arg(backend.activeWindowClass)
+                                            : qsTr("Workspace %1").arg(backend.activeWorkspace)
+                                        font.pixelSize: 12
+                                        color: win.secondaryText
+                                    }
+                                }
+                                ActionButton {
+                                    text: qsTr("Test Toast")
+                                    subtle: true
+                                    onClicked: backend.runAction("notify", "Puck bridge is ready")
+                                }
+                                ActionButton {
+                                    text: qsTr("Copy UFW")
+                                    subtle: true
+                                    onClicked: backend.copyFirewallRule()
                                 }
                             }
                         }
@@ -952,6 +1176,33 @@ ApplicationWindow {
         }
     }
 
+    // Subtle Material 3 Floating Snackbar Toast
+    Rectangle {
+        visible: backend.banner !== ""
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: 20
+        implicitWidth: toastLbl.implicitWidth + 28
+        implicitHeight: 38
+        radius: 19
+        color: win.surfaceRaised
+        border.width: 1
+        border.color: theme.accent
+        z: 50
+
+        Label {
+            id: toastLbl
+            anchors.centerIn: parent
+            text: win.bannerText(backend.banner)
+            font.pixelSize: 13
+            font.weight: Font.Medium
+            color: theme.foreground
+        }
+    }
+
+    // =========================================================================
+    // DIALOG: NEW / EDIT SHORTCUT
+    // =========================================================================
     Dialog {
         id: shortcutDialog
         objectName: "shortcutDialog"
@@ -961,15 +1212,14 @@ ApplicationWindow {
         focus: true
         padding: 20
         title: editingName !== "" ? qsTr("Edit Shortcut") : qsTr("New Shortcut")
-        Material.roundedScale: theme.radius
+        Material.roundedScale: win.cardRadius
         background: Rectangle {
             color: theme.background
             border.width: 1
-            border.color: win.borderColor
-            radius: theme.radius
+            border.color: win.hairlineColor
+            radius: win.cardRadius
         }
 
-        // 0 = Keyboard Shortcut, 1 = Command
         property string editingName: ""
         property var pendingEdit: null
         property string errorText: ""
@@ -986,6 +1236,9 @@ ApplicationWindow {
         property bool modShift: false
         property string keyToken: ""
         property bool recording: false
+        property string preselectAppName: ""
+        property string prefillName: ""
+        property string prefillCmd: ""
 
         function selectAppIndex(idx) {
             var list = backend.installedApps
@@ -1002,6 +1255,7 @@ ApplicationWindow {
         }
 
         function applyPreset(preset) {
+            errorText = ""
             scNameField.text = preset.slug || ""
             if (preset.isCommand) {
                 scType = 1
@@ -1047,15 +1301,9 @@ ApplicationWindow {
             case Qt.Key_PageDown: return "PgDn"
             default: break
             }
-            if (event.key >= Qt.Key_F1 && event.key <= Qt.Key_F12) {
-                return "F" + (event.key - Qt.Key_F1 + 1)
-            }
-            if (event.key >= Qt.Key_A && event.key <= Qt.Key_Z) {
-                return String.fromCharCode(event.key)
-            }
-            if (event.key >= Qt.Key_0 && event.key <= Qt.Key_9) {
-                return String.fromCharCode(event.key)
-            }
+            if (event.key >= Qt.Key_F1 && event.key <= Qt.Key_F12) return "F" + (event.key - Qt.Key_F1 + 1)
+            if (event.key >= Qt.Key_A && event.key <= Qt.Key_Z) return String.fromCharCode(event.key)
+            if (event.key >= Qt.Key_0 && event.key <= Qt.Key_9) return String.fromCharCode(event.key)
             return ""
         }
 
@@ -1078,13 +1326,16 @@ ApplicationWindow {
             if (modShift) parts.push("Shift")
             var k = keyToken.trim()
             if (k !== "") parts.push(k.length === 1 ? k.toUpperCase() : k)
-            var prefix = (selectedAppId !== "" && selectedAppId !== "system") ? (selectedAppName + " · ") : ""
+            var prefix = (selectedAppId !== "" && selectedAppId !== "system")
+                ? (selectedAppName.replace(" (Skill)", "") + " · ")
+                : ""
             return prefix + parts.join(" + ")
         }
 
-        property string preselectAppName: ""
-        property string prefillName: ""
-        property string prefillCmd: ""
+        function openForCurrent() {
+            var cur = win.currentProfile()
+            openForApp(cur ? cur.app : "")
+        }
 
         function openForApp(appName) {
             pendingEdit = null
@@ -1137,10 +1388,11 @@ ApplicationWindow {
             if (preselectAppName !== "") {
                 var apps = backend.installedApps
                 var needle = preselectAppName.toLowerCase()
+                if (needle === "omarchy") needle = "system"
                 for (var i = 0; i < apps.length; ++i) {
                     var nm = (apps[i].name || "").toLowerCase()
                     var idLow = (apps[i].id || "").toLowerCase()
-                    if (nm === needle || nm === needle + " (skill)" || idLow === needle || nm.indexOf(needle) === 0) {
+                    if (nm === needle || nm === needle + " (skill)" || idLow === needle) {
                         targetIdx = i
                         break
                     }
@@ -1189,9 +1441,7 @@ ApplicationWindow {
                 scNameField.text = prefillName
                 scKeyField.text = ""
                 scCmdField.text = prefillCmd
-                if (prefillCmd !== "") {
-                    scType = 1
-                }
+                if (prefillCmd !== "") scType = 1
                 prefillName = ""
                 prefillCmd = ""
             }
@@ -1209,12 +1459,7 @@ ApplicationWindow {
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
 
-            // Step 1: Pick App
-            Label {
-                text: qsTr("App")
-                font.pixelSize: 12
-                color: win.mutedColor
-            }
+            Label { text: qsTr("App"); font.pixelSize: 12; color: win.secondaryText }
 
             ComboBox {
                 id: scAppCombo
@@ -1226,14 +1471,11 @@ ApplicationWindow {
                 onActivated: function(index) { shortcutDialog.selectAppIndex(index) }
             }
 
-            // Auto-detected SKILL.md banner for the chosen app
-            Rectangle {
+            // Auto-detected SKILL.md banner
+            InsetCard {
                 Layout.fillWidth: true
                 visible: !!(shortcutDialog.matchedSkill && shortcutDialog.matchedSkill.found)
-                implicitHeight: detectedRow.implicitHeight + 14
-                radius: theme.radius
-                color: win.surfaceColor
-                border.width: 1
+                implicitHeight: detectedRow.implicitHeight + 16
                 border.color: theme.accent
 
                 RowLayout {
@@ -1250,23 +1492,22 @@ ApplicationWindow {
                             Layout.fillWidth: true
                             text: qsTr("Skill file found: %1").arg(shortcutDialog.matchedSkill.name || "")
                             font.pixelSize: 12
-                            font.bold: true
+                            font.weight: Font.DemiBold
                             color: theme.accent
                             elide: Text.ElideRight
                         }
-
                         Label {
                             Layout.fillWidth: true
                             text: qsTr("%1 commands ready for Voice AI").arg(shortcutDialog.matchedSkill.commandCount || 0)
                             font.pixelSize: 11
-                            color: win.mutedColor
+                            color: win.secondaryText
                             elide: Text.ElideRight
                         }
                     }
 
                     ActionButton {
                         text: shortcutDialog.matchedSkill.attached ? qsTr("Attached") : qsTr("Attach Skill")
-                        primary: !shortcutDialog.matchedSkill.attached
+                        tonal: !shortcutDialog.matchedSkill.attached
                         subtle: !!shortcutDialog.matchedSkill.attached
                         implicitHeight: 28
                         onClicked: {
@@ -1281,7 +1522,6 @@ ApplicationWindow {
                 }
             }
 
-            // Clear status row when selected app has no auto-detected SKILL.md
             RowLayout {
                 Layout.fillWidth: true
                 visible: shortcutDialog.selectedAppId !== ""
@@ -1293,10 +1533,9 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: qsTr("No SKILL.md detected for %1").arg(shortcutDialog.selectedAppName)
                     font.pixelSize: 12
-                    color: win.mutedColor
+                    color: win.secondaryText
                     elide: Text.ElideRight
                 }
-
                 ActionButton {
                     text: qsTr("Attach custom...")
                     subtle: true
@@ -1307,12 +1546,7 @@ ApplicationWindow {
                 }
             }
 
-            // Step 2: Suggested shortcuts for the selected app (1-click fill)
-            Label {
-                text: qsTr("Suggested shortcuts")
-                font.pixelSize: 12
-                color: win.mutedColor
-            }
+            Label { text: qsTr("Suggested shortcuts"); font.pixelSize: 12; color: win.secondaryText }
 
             Flow {
                 Layout.fillWidth: true
@@ -1329,10 +1563,10 @@ ApplicationWindow {
                         focusPolicy: Qt.NoFocus
                         onClicked: shortcutDialog.applyPreset(modelData)
                         background: Rectangle {
-                            radius: theme.radius
-                            color: presetBtn.hovered ? win.borderColor : win.surfaceColor
+                            radius: win.ctrlRadius
+                            color: presetBtn.hovered ? win.surfaceRaised : win.surfaceColor
                             border.width: 1
-                            border.color: scNameField.text === modelData.slug ? theme.accent : win.borderColor
+                            border.color: scNameField.text === modelData.slug ? theme.accent : win.hairlineColor
                         }
                         contentItem: Row {
                             spacing: 6
@@ -1354,7 +1588,6 @@ ApplicationWindow {
                 }
             }
 
-            // Step 3: Name + Type
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 8
@@ -1366,6 +1599,7 @@ ApplicationWindow {
                     implicitHeight: 40
                     focus: true
                     placeholderText: qsTr("Voice name (e.g. new_tab, mute_mic)")
+                    onTextChanged: shortcutDialog.errorText = ""
                     onAccepted: {
                         if (shortcutDialog.scType === 0) scKeyField.forceActiveFocus()
                         else scCmdField.forceActiveFocus()
@@ -1376,27 +1610,22 @@ ApplicationWindow {
                     objectName: "scTypeKeyBtn"
                     implicitHeight: 40
                     text: qsTr("Keys")
-                    primary: shortcutDialog.scType === 0
-                    onClicked: {
-                        shortcutDialog.scType = 0
-                        shortcutDialog.recording = false
-                    }
+                    tonal: shortcutDialog.scType === 0
+                    subtle: shortcutDialog.scType !== 0
+                    onClicked: { shortcutDialog.scType = 0; shortcutDialog.recording = false }
                 }
 
                 ActionButton {
                     objectName: "scTypeCmdBtn"
                     implicitHeight: 40
                     text: qsTr("Command")
-                    primary: shortcutDialog.scType === 1
-                    onClicked: {
-                        shortcutDialog.scType = 1
-                        shortcutDialog.recording = false
-                        scCmdField.forceActiveFocus()
-                    }
+                    tonal: shortcutDialog.scType === 1
+                    subtle: shortcutDialog.scType !== 1
+                    onClicked: { shortcutDialog.scType = 1; shortcutDialog.recording = false; scCmdField.forceActiveFocus() }
                 }
             }
 
-            // Keyboard Shortcut builder
+            // Keyboard Shortcut Builder
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: shortcutDialog.scType === 0
@@ -1411,7 +1640,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 32
                         text: "Ctrl"
-                        primary: shortcutDialog.modCtrl
+                        tonal: shortcutDialog.modCtrl
                         onClicked: shortcutDialog.modCtrl = !shortcutDialog.modCtrl
                     }
                     ActionButton {
@@ -1419,7 +1648,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 32
                         text: "Super"
-                        primary: shortcutDialog.modSuper
+                        tonal: shortcutDialog.modSuper
                         onClicked: shortcutDialog.modSuper = !shortcutDialog.modSuper
                     }
                     ActionButton {
@@ -1427,7 +1656,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 32
                         text: "Alt"
-                        primary: shortcutDialog.modAlt
+                        tonal: shortcutDialog.modAlt
                         onClicked: shortcutDialog.modAlt = !shortcutDialog.modAlt
                     }
                     ActionButton {
@@ -1435,7 +1664,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         implicitHeight: 32
                         text: "Shift"
-                        primary: shortcutDialog.modShift
+                        tonal: shortcutDialog.modShift
                         onClicked: shortcutDialog.modShift = !shortcutDialog.modShift
                     }
                 }
@@ -1459,17 +1688,14 @@ ApplicationWindow {
                         objectName: "scRecordBtn"
                         implicitHeight: 40
                         text: shortcutDialog.recording ? qsTr("Press keys...") : qsTr("Record")
-                        primary: shortcutDialog.recording
+                        tonal: shortcutDialog.recording
                         onClicked: {
                             shortcutDialog.recording = !shortcutDialog.recording
-                            if (shortcutDialog.recording) {
-                                keyCaptureItem.forceActiveFocus()
-                            }
+                            if (shortcutDialog.recording) keyCaptureItem.forceActiveFocus()
                         }
                     }
                 }
 
-                // Invisible focus target for live physical key combo capture
                 Item {
                     id: keyCaptureItem
                     width: 0
@@ -1496,13 +1722,9 @@ ApplicationWindow {
                     }
                 }
 
-                Rectangle {
+                InsetCard {
                     Layout.fillWidth: true
                     implicitHeight: 36
-                    radius: theme.radius
-                    color: win.surfaceColor
-                    border.width: 1
-                    border.color: win.borderColor
 
                     Label {
                         objectName: "scPreviewLabel"
@@ -1511,13 +1733,13 @@ ApplicationWindow {
                             ? shortcutDialog.comboPreview()
                             : qsTr("Click a suggested shortcut above, or pick modifiers + key")
                         font.pixelSize: 13
-                        font.bold: shortcutDialog.keyToken !== ""
-                        color: shortcutDialog.keyToken !== "" ? theme.accent : win.mutedColor
+                        font.weight: shortcutDialog.keyToken !== "" ? Font.DemiBold : Font.Normal
+                        color: shortcutDialog.keyToken !== "" ? theme.accent : win.secondaryText
                     }
                 }
             }
 
-            // CLI Command builder
+            // CLI Command Builder
             ColumnLayout {
                 Layout.fillWidth: true
                 visible: shortcutDialog.scType === 1
@@ -1540,7 +1762,7 @@ ApplicationWindow {
                 visible: shortcutDialog.errorText !== ""
                 text: shortcutDialog.errorText
                 font.pixelSize: 12
-                color: theme.colors.red || theme.accent
+                color: win.dangerColor
                 wrapMode: Text.Wrap
             }
 
@@ -1569,6 +1791,9 @@ ApplicationWindow {
         }
     }
 
+    // =========================================================================
+    // DIALOG: EDIT & INSPECT SKILL
+    // =========================================================================
     Dialog {
         id: skillEditDialog
         objectName: "skillEditDialog"
@@ -1578,12 +1803,12 @@ ApplicationWindow {
         focus: true
         padding: 20
         title: qsTr("Edit Skill")
-        Material.roundedScale: theme.radius
+        Material.roundedScale: win.cardRadius
         background: Rectangle {
             color: theme.background
             border.width: 1
-            border.color: win.borderColor
-            radius: theme.radius
+            border.color: win.hairlineColor
+            radius: win.cardRadius
         }
 
         property string skillOrigName: ""
@@ -1646,19 +1871,13 @@ ApplicationWindow {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 4
-                    Label { text: qsTr("App name"); font.pixelSize: 12; color: win.mutedColor }
-                    TextField {
-                        id: skillAppField
-                        objectName: "skillAppField"
-                        Layout.fillWidth: true
-                        implicitHeight: 38
-                    }
+                    Label { text: qsTr("App name"); font.pixelSize: 12; color: win.secondaryText }
+                    TextField { id: skillAppField; objectName: "skillAppField"; Layout.fillWidth: true; implicitHeight: 38 }
                 }
-
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 4
-                    Label { text: qsTr("Allowed CLI prefixes"); font.pixelSize: 12; color: win.mutedColor }
+                    Label { text: qsTr("Allowed CLI prefixes"); font.pixelSize: 12; color: win.secondaryText }
                     TextField {
                         id: skillPrefixesField
                         objectName: "skillPrefixesField"
@@ -1669,13 +1888,8 @@ ApplicationWindow {
                 }
             }
 
-            Label { text: qsTr("SKILL.md file path"); font.pixelSize: 12; color: win.mutedColor }
-            TextField {
-                id: skillPathField
-                objectName: "skillPathField"
-                Layout.fillWidth: true
-                implicitHeight: 38
-            }
+            Label { text: qsTr("SKILL.md file path"); font.pixelSize: 12; color: win.secondaryText }
+            TextField { id: skillPathField; objectName: "skillPathField"; Layout.fillWidth: true; implicitHeight: 38 }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -1684,7 +1898,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     text: qsTr("Parsed commands (%1)").arg(skillEditDialog.allCommands.length)
                     font.pixelSize: 12
-                    color: win.mutedColor
+                    color: win.secondaryText
                 }
                 TextField {
                     id: skillCmdFilter
@@ -1695,73 +1909,75 @@ ApplicationWindow {
                 }
             }
 
-            ListView {
+            InsetCard {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(200, Math.max(76, contentHeight))
+                Layout.preferredHeight: Math.min(210, Math.max(80, skillCmdsList.contentHeight))
                 clip: true
-                spacing: 5
-                model: {
-                    var _q = skillEditDialog.cmdSearch
-                    var _a = skillEditDialog.allCommands
-                    return skillEditDialog.filteredCommands()
-                }
-                delegate: Rectangle {
-                    required property var modelData
-                    readonly property bool hasArgs: (modelData.cmd || "").indexOf("<") >= 0 || (modelData.cmd || "").indexOf("[") >= 0
-                    width: ListView.view.width
-                    height: cmdRow.implicitHeight + 12
-                    radius: theme.radius
-                    color: win.surfaceColor
-                    border.width: 1
-                    border.color: win.borderColor
 
-                    RowLayout {
-                        id: cmdRow
-                        anchors.fill: parent
-                        anchors.margins: 8
-                        spacing: 8
+                ListView {
+                    id: skillCmdsList
+                    anchors.fill: parent
+                    clip: true
+                    model: {
+                        var _q = skillEditDialog.cmdSearch
+                        var _a = skillEditDialog.allCommands
+                        return skillEditDialog.filteredCommands()
+                    }
+                    delegate: Item {
+                        required property var modelData
+                        required property int index
+                        readonly property bool hasArgs: (modelData.cmd || "").indexOf("<") >= 0 || (modelData.cmd || "").indexOf("[") >= 0
+                        width: ListView.view.width
+                        height: cmdRow.implicitHeight + 14
 
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 1
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.cmd
-                                font.pixelSize: 12
-                                font.bold: true
-                                elide: Text.ElideRight
-                            }
-                            Label {
-                                Layout.fillWidth: true
-                                visible: (modelData.desc || "") !== ""
-                                text: modelData.desc
-                                font.pixelSize: 11
-                                color: win.mutedColor
-                                elide: Text.ElideRight
-                            }
+                        Rectangle {
+                            visible: index > 0
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            height: 1
+                            color: win.hairlineColor
                         }
 
-                        ActionButton {
-                            text: qsTr("Pin")
-                            subtle: true
-                            implicitHeight: 26
-                            leftPadding: 8
-                            rightPadding: 8
-                            onClicked: {
-                                var toks = (modelData.cmd || "").split(" ")
-                                var slug = toks.length > 0 ? toks[toks.length - 1] : skillEditDialog.skillOrigName
-                                skillEditDialog.close()
-                                shortcutDialog.openForPinCommand(skillAppField.text, slug, modelData.cmd)
-                            }
-                        }
+                        RowLayout {
+                            id: cmdRow
+                            anchors.fill: parent
+                            anchors.margins: 8
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 10
+                            spacing: 8
 
-                        ActionButton {
-                            visible: !hasArgs
-                            text: qsTr("Run")
-                            implicitHeight: 26
-                            leftPadding: 8
-                            rightPadding: 8
-                            onClicked: backend.runAction("skill", "run " + skillEditDialog.skillOrigName + " " + modelData.cmd)
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Label { Layout.fillWidth: true; text: modelData.cmd; font.pixelSize: 12; font.weight: Font.Medium; elide: Text.ElideRight }
+                                Label { Layout.fillWidth: true; visible: (modelData.desc || "") !== ""; text: modelData.desc; font.pixelSize: 11; color: win.secondaryText; elide: Text.ElideRight }
+                            }
+
+                            ActionButton {
+                                text: qsTr("Pin")
+                                subtle: true
+                                implicitHeight: 26
+                                leftPadding: 8
+                                rightPadding: 8
+                                onClicked: {
+                                    var toks = (modelData.cmd || "").split(" ")
+                                    var slug = toks.length > 0 ? toks[toks.length - 1] : skillEditDialog.skillOrigName
+                                    skillEditDialog.close()
+                                    shortcutDialog.openForPinCommand(skillAppField.text, slug, modelData.cmd)
+                                }
+                            }
+                            ActionButton {
+                                visible: !hasArgs
+                                text: qsTr("Run")
+                                tonal: true
+                                implicitHeight: 26
+                                leftPadding: 8
+                                rightPadding: 8
+                                onClicked: backend.runAction("skill", "run " + skillEditDialog.skillOrigName + " " + modelData.cmd)
+                            }
                         }
                     }
                 }
@@ -1772,7 +1988,7 @@ ApplicationWindow {
                 visible: skillEditDialog.skillErrText !== ""
                 text: skillEditDialog.skillErrText
                 font.pixelSize: 12
-                color: theme.colors.red || theme.accent
+                color: win.dangerColor
                 wrapMode: Text.Wrap
             }
 
@@ -1784,32 +2000,20 @@ ApplicationWindow {
                 ActionButton {
                     text: qsTr("Detach")
                     subtle: true
+                    danger: true
                     implicitHeight: 36
-                    onClicked: {
-                        backend.detachSkill(skillEditDialog.skillOrigName)
-                        skillEditDialog.close()
-                    }
+                    onClicked: { backend.detachSkill(skillEditDialog.skillOrigName); skillEditDialog.close() }
                 }
-
                 Item { Layout.fillWidth: true }
-
-                ActionButton {
-                    text: qsTr("Cancel")
-                    subtle: true
-                    implicitHeight: 36
-                    onClicked: skillEditDialog.close()
-                }
-
-                ActionButton {
-                    text: qsTr("Save Skill")
-                    primary: true
-                    implicitHeight: 36
-                    onClicked: skillEditDialog.saveSkill()
-                }
+                ActionButton { text: qsTr("Cancel"); subtle: true; implicitHeight: 36; onClicked: skillEditDialog.close() }
+                ActionButton { text: qsTr("Save Skill"); primary: true; implicitHeight: 36; onClicked: skillEditDialog.saveSkill() }
             }
         }
     }
 
+    // =========================================================================
+    // DIALOG: ATTACH APP SKILL
+    // =========================================================================
     Dialog {
         id: skillDialog
         objectName: "skillDialog"
@@ -1819,12 +2023,12 @@ ApplicationWindow {
         focus: true
         padding: 20
         title: qsTr("Attach App Skill")
-        Material.roundedScale: theme.radius
+        Material.roundedScale: win.cardRadius
         background: Rectangle {
             color: theme.background
             border.width: 1
-            border.color: win.borderColor
-            radius: theme.radius
+            border.color: win.hairlineColor
+            radius: win.cardRadius
         }
         standardButtons: Dialog.Close
         onOpened: {
@@ -1842,65 +2046,69 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 text: qsTr("Attach a SKILL.md file so SI Puck can discover its CLI commands and run them safely.")
                 font.pixelSize: 12
-                color: win.mutedColor
+                color: win.secondaryText
                 wrapMode: Text.Wrap
             }
 
-            ListView {
-                id: availSkillsList
-                objectName: "availSkillsList"
+            InsetCard {
                 Layout.fillWidth: true
-                Layout.preferredHeight: Math.min(240, Math.max(88, contentHeight))
+                Layout.preferredHeight: Math.min(250, Math.max(88, availSkillsList.contentHeight))
                 clip: true
-                spacing: 6
-                model: backend.availableSkills
-                delegate: Rectangle {
-                    required property var modelData
-                    width: ListView.view.width
-                    height: skRow.implicitHeight + 16
-                    radius: theme.radius
-                    color: win.surfaceColor
-                    border.width: 1
-                    border.color: modelData.attached ? theme.accent : win.borderColor
 
-                    RowLayout {
-                        id: skRow
-                        anchors.fill: parent
-                        anchors.margins: 10
-                        spacing: 10
+                ListView {
+                    id: availSkillsList
+                    objectName: "availSkillsList"
+                    anchors.fill: parent
+                    clip: true
+                    model: backend.availableSkills
+                    delegate: Item {
+                        required property var modelData
+                        required property int index
+                        width: ListView.view.width
+                        height: skRow.implicitHeight + 18
 
-                        ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.app + " (" + modelData.name + ")"
-                                font.pixelSize: 13
-                                font.bold: true
-                                elide: Text.ElideRight
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: (modelData.prefixes !== "" ? modelData.prefixes + " · " : "")
-                                      + qsTr("%1 commands").arg(modelData.commandCount)
-                                font.pixelSize: 11
-                                color: win.mutedColor
-                                elide: Text.ElideRight
-                            }
+                        Rectangle {
+                            visible: index > 0
+                            anchors.top: parent.top
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.leftMargin: 12
+                            anchors.rightMargin: 12
+                            height: 1
+                            color: win.hairlineColor
                         }
 
-                        ActionButton {
-                            text: modelData.attached ? qsTr("Detach") : qsTr("Attach")
-                            primary: !modelData.attached
-                            subtle: modelData.attached
-                            implicitHeight: 30
-                            onClicked: {
-                                if (modelData.attached) {
-                                    backend.detachSkill(modelData.name)
-                                } else if (backend.attachSkill(modelData.path, modelData.app)) {
-                                    win.selectedProfileApp = modelData.app
+                        RowLayout {
+                            id: skRow
+                            anchors.fill: parent
+                            anchors.margins: 10
+                            anchors.leftMargin: 12
+                            spacing: 10
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+                                Label { Layout.fillWidth: true; text: modelData.app + " (" + modelData.name + ")"; font.pixelSize: 13; font.weight: Font.DemiBold; elide: Text.ElideRight }
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: (modelData.prefixes !== "" ? modelData.prefixes + " · " : "") + qsTr("%1 commands").arg(modelData.commandCount)
+                                    font.pixelSize: 11
+                                    color: win.secondaryText
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            ActionButton {
+                                text: modelData.attached ? qsTr("Detach") : qsTr("Attach")
+                                tonal: !modelData.attached
+                                subtle: modelData.attached
+                                implicitHeight: 28
+                                onClicked: {
+                                    if (modelData.attached) {
+                                        backend.detachSkill(modelData.name)
+                                    } else if (backend.attachSkill(modelData.path, modelData.app)) {
+                                        win.selectedProfileApp = modelData.app
+                                    }
                                 }
                             }
                         }
@@ -1908,11 +2116,7 @@ ApplicationWindow {
                 }
             }
 
-            Label {
-                text: qsTr("Or attach a custom SKILL.md path")
-                font.pixelSize: 12
-                color: win.mutedColor
-            }
+            Label { text: qsTr("Or attach a custom SKILL.md path"); font.pixelSize: 12; color: win.secondaryText }
 
             RowLayout {
                 Layout.fillWidth: true
@@ -1925,26 +2129,24 @@ ApplicationWindow {
                     implicitHeight: 40
                     placeholderText: qsTr("e.g. ~/.agents/skills/program-guide/SKILL.md")
                     onAccepted: {
-                        if (backend.attachSkill(text)) {
-                            text = ""
-                        }
+                        if (backend.attachSkill(text)) text = ""
                     }
                 }
-
                 ActionButton {
                     text: qsTr("Attach")
                     primary: true
                     implicitHeight: 40
                     onClicked: {
-                        if (backend.attachSkill(customSkillPathField.text)) {
-                            customSkillPathField.text = ""
-                        }
+                        if (backend.attachSkill(customSkillPathField.text)) customSkillPathField.text = ""
                     }
                 }
             }
         }
     }
 
+    // =========================================================================
+    // DIALOGS: MACHINE NAME, PUCK IP, KEYBOARD HELP
+    // =========================================================================
     Dialog {
         id: nameDialog
         objectName: "nameDialog"
@@ -1954,13 +2156,8 @@ ApplicationWindow {
         focus: true
         padding: 20
         title: qsTr("Machine Name")
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.width: 1
-            border.color: win.borderColor
-            radius: theme.radius
-        }
+        Material.roundedScale: win.cardRadius
+        background: Rectangle { color: theme.background; border.width: 1; border.color: win.hairlineColor; radius: win.cardRadius }
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: {
             machineNameField.text = backend.machineName
@@ -1974,7 +2171,6 @@ ApplicationWindow {
             spacing: 8
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-
             TextField {
                 id: machineNameField
                 objectName: "machineNameField"
@@ -1996,13 +2192,8 @@ ApplicationWindow {
         focus: true
         padding: 20
         title: qsTr("Puck LAN IP")
-        Material.roundedScale: theme.radius
-        background: Rectangle {
-            color: theme.background
-            border.width: 1
-            border.color: win.borderColor
-            radius: theme.radius
-        }
+        Material.roundedScale: win.cardRadius
+        background: Rectangle { color: theme.background; border.width: 1; border.color: win.hairlineColor; radius: win.cardRadius }
         standardButtons: Dialog.Ok | Dialog.Cancel
         onOpened: {
             puckIpField.text = backend.puckIp
@@ -2015,7 +2206,6 @@ ApplicationWindow {
             spacing: 8
             LayoutMirroring.enabled: win.rightToLeft
             LayoutMirroring.childrenInherit: true
-
             TextField {
                 id: puckIpField
                 objectName: "puckIpField"
@@ -2035,12 +2225,7 @@ ApplicationWindow {
         modal: true
         focus: true
         padding: 24
-        background: Rectangle {
-            color: theme.background
-            border.width: 1
-            border.color: win.borderColor
-            radius: theme.radius
-        }
+        background: Rectangle { color: theme.background; border.width: 1; border.color: win.hairlineColor; radius: win.cardRadius }
 
         ColumnLayout {
             spacing: 8
@@ -2049,28 +2234,22 @@ ApplicationWindow {
 
             Repeater {
                 model: [
+                    { keys: "1 / 2 / 3", action: qsTr("Switch Activity, Apps & Skills, Connection") },
+                    { keys: "N", action: qsTr("Add a shortcut") },
+                    { keys: "K", action: qsTr("Attach a skill file") },
                     { keys: "Ctrl+Shift+S", action: qsTr("Start or stop the bridge") },
                     { keys: "Ctrl+R", action: qsTr("Restart the bridge service") },
                     { keys: "E", action: qsTr("Rename this machine") },
                     { keys: "U", action: qsTr("Copy bridge URL") },
                     { keys: "C", action: qsTr("Copy bridge secret") },
                     { keys: "R", action: qsTr("Rotate bridge secret") },
-                    { keys: "N", action: qsTr("Add a shortcut") },
-                    { keys: "K", action: qsTr("Attach a skill file") },
-                    { keys: "1 / 2", action: qsTr("Switch Activity and Shortcuts") },
                     { keys: "?", action: qsTr("Show or hide the shortcuts") },
                     { keys: "Q", action: qsTr("Quit") }
                 ]
                 delegate: RowLayout {
                     required property var modelData
                     spacing: 24
-
-                    Label {
-                        Layout.preferredWidth: 72
-                        text: modelData.keys
-                        color: theme.accent
-                        font.bold: true
-                    }
+                    Label { Layout.preferredWidth: 88; text: modelData.keys; color: theme.accent; font.weight: Font.DemiBold }
                     Label { text: modelData.action }
                 }
             }

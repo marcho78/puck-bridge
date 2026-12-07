@@ -240,6 +240,9 @@ QString Backend::resolveShortcutApp(const QStringList &argv) const {
     if (argv[0] == "wtype") {
         return "Active Window";
     }
+    if (argv[0] == "omarchy") {
+        return "Omarchy";
+    }
     const auto attached = m_runner.skills();
     for (auto it = attached.constBegin(); it != attached.constEnd(); ++it) {
         if (it.value().isCommandAllowed(argv)) {
@@ -250,9 +253,6 @@ QString Backend::resolveShortcutApp(const QStringList &argv) const {
         if (sp.isCommandAllowed(argv)) {
             return sp.app.isEmpty() ? sp.name : sp.app;
         }
-    }
-    if (argv[0] == "omarchy") {
-        return "System / Omarchy";
     }
     if (auto found = m_appCatalog.findBestMatch(argv[0])) {
         return found->name;
@@ -309,11 +309,15 @@ QVariantList Backend::appProfiles() const {
         grouped[item.value("app").toString()].append(item);
     }
 
-    // Ensure EVERY attached skill gets an App Profile even if it has 0 manual shortcuts yet!
+    // Ensure EVERY attached skill gets an App Profile even if it has 0 manual shortcuts yet,
+    // merging into an existing app group if the skill governs its commands (e.g. omarchy -> Omarchy).
     const auto attached = m_runner.skills();
     for (auto it = attached.constBegin(); it != attached.constEnd(); ++it) {
         const SkillProfile &sp = it.value();
-        const QString appTitle = sp.app.isEmpty() ? sp.name : sp.app;
+        QString appTitle = sp.app.isEmpty() ? sp.name : sp.app;
+        if (sp.name == "omarchy" && (appTitle == "Omarchy Skill" || grouped.contains("Omarchy"))) {
+            appTitle = "Omarchy";
+        }
         attachedByApp.insert(appTitle, sp);
         if (!grouped.contains(appTitle)) {
             grouped.insert(appTitle, QVariantList{});
