@@ -198,6 +198,12 @@ QString Backend::maskedSecret() const {
     return m_secret.left(4) + "••••••••" + m_secret.right(4);
 }
 
+bool Backend::serviceInstalled() const {
+    const QString unit = QStandardPaths::writableLocation(QStandardPaths::ConfigLocation)
+                         + "/systemd/user/puck.service";
+    return QFile::exists(unit);
+}
+
 QVariantList Backend::shortcuts() const {
     QVariantList list;
     const auto map = m_runner.shortcuts();
@@ -457,8 +463,38 @@ void Backend::stopServer() {
 void Backend::toggleServer() {
     if (running()) {
         stopServer();
+    } else if (serviceInstalled() && m_bindPort < 0) {
+        restartBridge();
     } else {
         startServer();
+    }
+}
+
+void Backend::restartBridge() {
+    if (m_externalRunning || (serviceInstalled() && m_bindPort < 0)) {
+        if (m_server.isListening()) {
+            m_server.stop();
+        }
+        auto *proc = new QProcess(this);
+        connect(proc, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+                [this, proc](int exitCode, QProcess::ExitStatus) {
+                    proc->deleteLater();
+                    if (exitCode == 0) {
+                        setBanner("bridge_restarted");
+                        QTimer::singleShot(450, this, [this]() { probeExternalBridge(m_port); });
+                    } else {
+                        m_externalRunning = false;
+                        emit runningChanged();
+                        startServer();
+                    }
+                });
+        proc->start("systemctl", {"--user", "restart", "puck.service"});
+        return;
+    }
+
+    stopServer();
+    if (startServer()) {
+        setBanner("bridge_restarted");
     }
 }
 

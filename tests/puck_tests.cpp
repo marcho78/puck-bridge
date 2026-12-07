@@ -274,6 +274,11 @@ private slots:
         runner.dispatch("shortcut", "work", {}, [&](ActionResult r) { sc = r; });
         QVERIFY(sc.ok);
         QCOMPARE(lastArgv, QStringList({"omarchy", "launch", "terminal"}));
+
+        ActionResult br;
+        runner.dispatch("bridge", "restart", {}, [&](ActionResult r) { br = r; });
+        QVERIFY(br.ok);
+        QTRY_COMPARE_WITH_TIMEOUT(lastArgv, QStringList({"systemctl", "--user", "restart", "puck.service"}), 1500);
     }
 
     void bridgeServerEnforcesAuthAndServesEndpoints() {

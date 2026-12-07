@@ -18,6 +18,7 @@ class Backend : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool running READ running NOTIFY runningChanged)
     Q_PROPERTY(bool backgroundRunning READ backgroundRunning NOTIFY runningChanged)
+    Q_PROPERTY(bool serviceInstalled READ serviceInstalled NOTIFY runningChanged)
     Q_PROPERTY(int port READ port NOTIFY configChanged)
     Q_PROPERTY(QString lanIp READ lanIp NOTIFY configChanged)
     Q_PROPERTY(QString bridgeUrl READ bridgeUrl NOTIFY configChanged)
@@ -41,6 +42,7 @@ public:
 
     bool running() const { return m_server.isListening() || m_externalRunning; }
     bool backgroundRunning() const { return !m_server.isListening() && m_externalRunning; }
+    bool serviceInstalled() const;
     int port() const { return m_server.isListening() ? static_cast<int>(m_server.serverPort()) : m_port; }
     QString lanIp() const { return m_lanIp; }
     QString bridgeUrl() const;
@@ -68,6 +70,7 @@ public:
     Q_INVOKABLE bool startServer(const QString &hostOverride = {}, int portOverride = -1);
     Q_INVOKABLE void stopServer();
     Q_INVOKABLE void toggleServer();
+    Q_INVOKABLE void restartBridge();
     Q_INVOKABLE void rotateSecret();
     Q_INVOKABLE void copyUrl();
     Q_INVOKABLE void copySecret();

@@ -52,7 +52,7 @@ QStringList ActionRunner::supportedActions() {
         "workspace", "window", "apps", "launch", "media", "volume", "mic",
         "lock", "wake", "notify", "reminder", "theme", "toggle",
         "screenshot", "record", "clipboard", "dictate", "shortcut",
-        "state", "help",
+        "bridge", "state", "help",
     };
 }
 
@@ -239,6 +239,17 @@ void ActionRunner::dispatch(const QString &action, const QString &arg, const Des
         handleDictate(cleanArg, std::move(done));
     } else if (act == "shortcut" || act == "command" || act == "macro") {
         handleShortcut(cleanArg, std::move(done));
+    } else if (act == "bridge" || act == "daemon" || act == "service") {
+        const QString sub = cleanArg.toLower();
+        if (sub == "restart" || sub == "reload") {
+            finish(makeOk("bridge", "Restarting Puck bridge service"), std::move(done));
+            QTimer::singleShot(250, this, [this]() {
+                runCommand({"systemctl", "--user", "restart", "puck.service"}, {}, true, 3000,
+                           [](int, const QString &, const QString &) {});
+            });
+        } else {
+            finish(makeErr("bridge", "Supported bridge args: restart"), std::move(done));
+        }
     } else if (act == "state" || act == "status") {
         QJsonObject data;
         QJsonObject winObj;

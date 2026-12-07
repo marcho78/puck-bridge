@@ -63,12 +63,14 @@ ApplicationWindow {
         if (code === "secret_rotated") return qsTr("Bridge secret rotated")
         if (code === "firewall_copied") return qsTr("UFW rule copied")
         if (code === "shortcut_saved") return qsTr("Shortcut saved")
+        if (code === "bridge_restarted") return qsTr("Bridge restarted")
         return ""
     }
 
     Shortcut { sequence: "?"; enabled: !win.typing; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; enabled: !win.typing; onActivated: Qt.quit() }
     Shortcut { sequence: "Space"; enabled: !win.typing; onActivated: backend.toggleServer() }
+    Shortcut { sequence: "Ctrl+R"; enabled: !win.typing; onActivated: backend.restartBridge() }
     Shortcut { sequence: "U"; enabled: !win.typing; onActivated: backend.copyUrl() }
     Shortcut { sequence: "C"; enabled: !win.typing; onActivated: backend.copySecret() }
     Shortcut { sequence: "R"; enabled: !win.typing; onActivated: backend.rotateSecret() }
@@ -161,13 +163,25 @@ ApplicationWindow {
                         font.pixelSize: 12
                     }
 
-                    ActionButton {
-                        id: toggleButton
-                        objectName: "toggleButton"
+                    RowLayout {
                         Layout.fillWidth: true
-                        text: backend.running ? qsTr("Stop Bridge") : qsTr("Start Bridge")
-                        primary: !backend.running
-                        onClicked: backend.toggleServer()
+                        spacing: 8
+
+                        ActionButton {
+                            id: toggleButton
+                            objectName: "toggleButton"
+                            Layout.fillWidth: true
+                            text: backend.running ? qsTr("Stop Bridge") : qsTr("Start Bridge")
+                            primary: !backend.running
+                            onClicked: backend.toggleServer()
+                        }
+
+                        ActionButton {
+                            id: restartButton
+                            objectName: "restartButton"
+                            text: qsTr("Restart")
+                            onClicked: backend.restartBridge()
+                        }
                     }
 
                     // Pairing info card
@@ -679,6 +693,7 @@ ApplicationWindow {
             Repeater {
                 model: [
                     { keys: "Space", action: qsTr("Start or stop the bridge") },
+                    { keys: "Ctrl+R", action: qsTr("Restart the bridge service") },
                     { keys: "U", action: qsTr("Copy bridge URL") },
                     { keys: "C", action: qsTr("Copy bridge secret") },
                     { keys: "R", action: qsTr("Rotate bridge secret") },
