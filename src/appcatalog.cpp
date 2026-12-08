@@ -12,6 +12,8 @@
 #include <QSvgRenderer>
 #include <QTextStream>
 #include <algorithm>
+#include <cmath>
+#include <vector>
 
 namespace {
 
@@ -24,6 +26,37 @@ QString compactKey(const QString &text) {
         }
     }
     return out;
+}
+
+int editDistance(const QString &a, const QString &b) {
+    const qsizetype m = a.size();
+    const qsizetype n = b.size();
+    if (std::abs(m - n) > 2) {
+        return 3;
+    }
+    std::vector<int> prev(static_cast<size_t>(n + 1));
+    std::vector<int> curr(static_cast<size_t>(n + 1));
+    for (qsizetype j = 0; j <= n; ++j) {
+        prev[static_cast<size_t>(j)] = static_cast<int>(j);
+    }
+    for (qsizetype i = 1; i <= m; ++i) {
+        curr[0] = static_cast<int>(i);
+        int rowMin = curr[0];
+        for (qsizetype j = 1; j <= n; ++j) {
+            const int cost = (a[i - 1] == b[j - 1]) ? 0 : 1;
+            curr[static_cast<size_t>(j)] = std::min({
+                prev[static_cast<size_t>(j)] + 1,
+                curr[static_cast<size_t>(j - 1)] + 1,
+                prev[static_cast<size_t>(j - 1)] + cost,
+            });
+            rowMin = std::min(rowMin, curr[static_cast<size_t>(j)]);
+        }
+        if (rowMin > 2) {
+            return 3;
+        }
+        std::swap(prev, curr);
+    }
+    return prev[static_cast<size_t>(n)];
 }
 
 } // namespace
@@ -427,6 +460,29 @@ int AppCatalog::scoreMatch(const DesktopApp &app, const QString &query) {
         }
         if (kwLow.contains(q)) {
             return 56;
+        }
+    }
+
+    // Common real-world browser/app aliases (e.g. voice says "google-chrome" or "chrome" on Omarchy Chromium).
+    if (qCompact == "googlechrome" || qCompact == "chrome") {
+        if (nameCompact == "chromium" || stemCompact == "chromium" || nameCompact == "googlechrome"
+            || stemCompact == "googlechrome") {
+            return 90;
+        }
+        if (stemCompact == "omarchybrowser" || nameCompact == "browser" || nameCompact == "brave") {
+            return 72;
+        }
+    }
+
+    // Typo / voice-transcription fuzzy match (e.g. "herder" -> "herdr", "obsidan" -> "obsidian").
+    if (qCompact.size() >= 4) {
+        const QString shortCompact = compactKey(shortStem);
+        const int maxDist = (qCompact.size() >= 6) ? 2 : 1;
+        const int dName = editDistance(qCompact, nameCompact);
+        const int dStem = shortCompact.isEmpty() ? 99 : editDistance(qCompact, shortCompact);
+        const int best = std::min(dName, dStem);
+        if (best > 0 && best <= maxDist) {
+            return (best == 1) ? 74 : 58;
         }
     }
 

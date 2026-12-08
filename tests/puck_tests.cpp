@@ -426,14 +426,23 @@ private slots:
                       "[Desktop Entry]\nType=Application\nName=Obsidian\nStartupWMClass=obsidian\nExec=obsidian\n"));
         QVERIFY(write(dir.filePath("apps/omacalc.desktop"),
                       "[Desktop Entry]\nType=Application\nName=OmaCalc\nGenericName=Calculator\nExec=omacalc\n"));
+        QVERIFY(write(dir.filePath("apps/chromium.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=Chromium\nStartupWMClass=chromium\nExec=chromium\n"));
+        QVERIFY(write(dir.filePath("apps/herdr-app.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=Herdr\nStartupWMClass=herdr-app\nExec=herdr-app\n"));
 
         Backend backend(nullptr, dir.filePath("config.json"), "", false, {dir.filePath("apps")});
         QStringList lastCmd;
+        QList<QStringList> allCmds;
         backend.actionRunner()->setCommandHook([&](const QStringList &argv, const QByteArray &, bool,
                                                    std::function<void(int, QString, QString)> done) {
             lastCmd = argv;
+            allCmds.append(argv);
             if (argv == QStringList({"hyprctl", "-j", "clients"})) {
-                done(0, "[{\"address\":\"0xabc123\",\"class\":\"obsidian\",\"title\":\"Vault\",\"mapped\":true}]", {});
+                done(0,
+                     "[{\"address\":\"0xabc123\",\"class\":\"obsidian\",\"title\":\"Vault\",\"mapped\":true,\"workspace\":{\"id\":1}},"
+                     "{\"address\":\"0xdead01\",\"class\":\"foot\",\"title\":\"herdr-gui terminal\",\"mapped\":true,\"workspace\":{\"id\":1}}]",
+                     {});
                 return;
             }
             done(0, "ok", {});
@@ -467,6 +476,41 @@ private slots:
         const auto actApps = sendHttp(port, "POST", "/action", key, "{\"action\":\"apps\",\"arg\":\"obs\"}");
         QCOMPARE(actApps.status, 200);
         QCOMPARE(actApps.json.value("data").toArray().first().toObject().value("name").toString(), QString("Obsidian"));
+
+        // Browser alias ("google-chrome" -> Chromium) and voice typo ("herder" -> Herdr).
+        // Also verifies that an unrelated terminal titled "herdr-gui terminal" does NOT hijack launching Herdr.
+        const auto chromeRes = sendHttp(port, "POST", "/action", key, "{\"action\":\"launch\",\"arg\":\"google-chrome\"}");
+        QCOMPARE(chromeRes.status, 200);
+        QCOMPARE(lastCmd, QStringList({"gtk-launch", "chromium.desktop"}));
+
+        const auto herderRes = sendHttp(port, "POST", "/action", key, "{\"action\":\"launch\",\"arg\":\"herder\"}");
+        QCOMPARE(herderRes.status, 200);
+        QCOMPARE(lastCmd, QStringList({"gtk-launch", "herdr-app.desktop"}));
+
+        // Unknown app MUST fail with 404 (never silently pretend to launch via detached gtk-launch).
+        const auto unknownRes = sendHttp(port, "POST", "/action", key, "{\"action\":\"launch\",\"arg\":\"definitelynotanapp\"}");
+        QCOMPARE(unknownRes.status, 404);
+        QCOMPARE(unknownRes.json.value("ok").toBool(), false);
+
+        // Launch existing app on workspace 2 -> moves THAT exact window to workspace 2.
+        const auto moveLaunch = sendHttp(port, "POST", "/action", key, "{\"action\":\"launch\",\"arg\":\"obsidian on workspace 2\"}");
+        QCOMPARE(moveLaunch.status, 200);
+        QCOMPARE(lastCmd, QStringList({"hyprctl", "dispatch",
+                                       "hl.dsp.window.move({ workspace = \"2\", follow = true, window = \"address:0xabc123\" })"}));
+
+        // Launch new app on workspace 2 -> switches to workspace 2 then launches app.
+        allCmds.clear();
+        const auto wsNewLaunch = sendHttp(port, "POST", "/action", key, "{\"action\":\"launch\",\"arg\":\"new omacalc on workspace 2\"}");
+        QCOMPARE(wsNewLaunch.status, 200);
+        QVERIFY(allCmds.size() >= 2);
+        QCOMPARE(allCmds[allCmds.size() - 2], QStringList({"hyprctl", "dispatch", "hl.dsp.focus({ workspace = \"2\" })"}));
+        QCOMPARE(allCmds.last(), QStringList({"gtk-launch", "omacalc.desktop"}));
+
+        // window move <app> to workspace 2 -> targets that specific window address.
+        const auto moveWin = sendHttp(port, "POST", "/action", key, "{\"action\":\"window\",\"arg\":\"move obsidian to workspace 2\"}");
+        QCOMPARE(moveWin.status, 200);
+        QCOMPARE(lastCmd, QStringList({"hyprctl", "dispatch",
+                                       "hl.dsp.window.move({ workspace = \"2\", follow = true, window = \"address:0xabc123\" })"}));
     }
 
     void appIconsServeRgb565A8OverBridge() {

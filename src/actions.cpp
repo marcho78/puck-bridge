@@ -22,11 +22,6 @@ bool isSafeToken(const QString &value) {
     return re.match(value).hasMatch();
 }
 
-bool isSafeAppId(const QString &value) {
-    static const QRegularExpression re("^[A-Za-z0-9._-]{1,64}$");
-    return re.match(value).hasMatch();
-}
-
 bool isSafeUrl(const QString &value) {
     static const QRegularExpression re("^https?://[^\\s\"'<>]{3,512}$", QRegularExpression::CaseInsensitiveOption);
     return re.match(value).hasMatch();
@@ -513,20 +508,116 @@ void ActionRunner::handleWindow(const QString &arg, Callback done) {
         return;
     }
     if (low.startsWith("move ")) {
-        const QString ws = low.mid(5).trimmed();
-        bool okNum = false;
-        const int n = ws.toInt(&okNum);
-        if (!okNum || n < 1 || n > 20) {
-            finish(makeErr("window", "Invalid workspace number for move"), std::move(done));
+        const QString rest = arg.mid(5).trimmed();
+        // Support:
+        //   "move 2" -> move active window to workspace 2
+        //   "move chromium 2" / "move chromium to workspace 2" / "move chromium to 2" -> move matching window
+        static const QRegularExpression wsOnlyRe("^([0-9]{1,2})$");
+        if (const auto mOnly = wsOnlyRe.match(rest); mOnly.hasMatch()) {
+            const int n = mOnly.captured(1).toInt();
+            if (n < 1 || n > 20) {
+                finish(makeErr("window", "Invalid workspace number for move"), std::move(done));
+                return;
+            }
+            const QString expr = QString("hl.dsp.window.move({ workspace = \"%1\", follow = true })").arg(n);
+            runCommand({"hyprctl", "dispatch", expr}, {}, false, 3000,
+                       [this, n, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
+                           const bool ok = (rc == 0 && !out.startsWith("error", Qt::CaseInsensitive));
+                           const QString detail = !err.isEmpty() ? err : (!out.isEmpty() ? out : QString("move failed"));
+                           finish(ok ? makeOk("window", QString("Moved active window to workspace %1").arg(n))
+                                     : makeErr("window", detail),
+                                  std::move(done));
+                       });
             return;
         }
-        const QString expr = QString("hl.dsp.window.move({ workspace = \"%1\", follow = true })").arg(n);
-        runCommand({"hyprctl", "dispatch", expr}, {}, false, 3000,
-                   [this, n, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
-                       const QString detail = !err.isEmpty() ? err : (!out.isEmpty() ? out : QString("move failed"));
-                       finish(rc == 0 ? makeOk("window", QString("Moved active window to workspace %1").arg(n))
-                                      : makeErr("window", detail),
-                              std::move(done));
+
+        static const QRegularExpression appMoveRe(
+            "^(.+?)(?:\\s+(?:to|on))?(?:\\s+(?:workspace|ws))?\\s+([0-9]{1,2})$",
+            QRegularExpression::CaseInsensitiveOption);
+        const auto mApp = appMoveRe.match(rest);
+        if (!mApp.hasMatch()) {
+            finish(makeErr("window", "Usage: move <workspace 1-20> or move <app> <workspace 1-20>"), std::move(done));
+            return;
+        }
+        const QString appQuery = mApp.captured(1).trimmed();
+        const int n = mApp.captured(2).toInt();
+        if (n < 1 || n > 20 || !isSafeToken(appQuery)) {
+            finish(makeErr("window", "Invalid window name or workspace number (1-20)"), std::move(done));
+            return;
+        }
+
+        QStringList needles;
+        needles << appQuery.toLower();
+        if (m_appCatalog) {
+            if (const auto match = m_appCatalog->findBestMatch(appQuery)) {
+                if (!match->wmClass.isEmpty()) needles << match->wmClass.toLower();
+                needles << match->stem.toLower();
+                const QString shortStem = match->stem.section('.', -1).toLower();
+                if (!shortStem.isEmpty()) needles << shortStem;
+                needles << match->name.toLower();
+            }
+        }
+        needles.removeDuplicates();
+
+        runCommand({"hyprctl", "-j", "clients"}, {}, false, 3000,
+                   [this, appQuery, needles, n, done = std::move(done)](int rc, const QString &out,
+                                                                        const QString &err) mutable {
+                       if (rc != 0) {
+                           finish(makeErr("window", err.isEmpty() ? "hyprctl failed" : err), std::move(done));
+                           return;
+                       }
+                       static const QRegularExpression addrRe("^0x[0-9a-fA-F]{1,20}$");
+                       QString bestAddr;
+                       QString bestLabel;
+                       int bestScore = 0;
+                       for (const auto &v : QJsonDocument::fromJson(out.toUtf8()).array()) {
+                           const auto c = v.toObject();
+                           if (!c.value("mapped").toBool(false) || c.value("hidden").toBool(false)) {
+                               continue;
+                           }
+                           const QString addr = c.value("address").toString();
+                           if (!addrRe.match(addr).hasMatch()) {
+                               continue;
+                           }
+                           const QString cls = c.value("class").toString().toLower();
+                           const QString initCls = c.value("initialClass").toString().toLower();
+                           const QString title = c.value("title").toString().toLower();
+                           int score = 0;
+                           for (const QString &nd : needles) {
+                               if (nd.isEmpty()) continue;
+                               if (cls == nd || initCls == nd) {
+                                   score = std::max(score, 100);
+                               } else if (nd.size() >= 4 && (cls.contains(nd) || initCls.contains(nd))) {
+                                   score = std::max(score, 80);
+                               } else if (nd.size() >= 4 && title.contains(nd)) {
+                                   score = std::max(score, 40);
+                               }
+                           }
+                           if (score > bestScore) {
+                               bestScore = score;
+                               bestAddr = addr;
+                               bestLabel = c.value("class").toString().isEmpty()
+                                   ? c.value("title").toString()
+                                   : c.value("class").toString();
+                           }
+                       }
+                       if (bestAddr.isEmpty()) {
+                           finish(makeErr("window", QString("No open window matching '%1'").arg(appQuery)),
+                                  std::move(done));
+                           return;
+                       }
+                       const QString expr = QString("hl.dsp.window.move({ workspace = \"%1\", follow = true, window = \"address:%2\" })")
+                                                .arg(n)
+                                                .arg(bestAddr);
+                       runCommand({"hyprctl", "dispatch", expr}, {}, false, 3000,
+                                  [this, bestLabel, n, done = std::move(done)](int rc2, const QString &out2,
+                                                                               const QString &err2) mutable {
+                                      const bool ok2 = (rc2 == 0 && !out2.startsWith("error", Qt::CaseInsensitive));
+                                      const QString detail = !err2.isEmpty() ? err2 : (!out2.isEmpty() ? out2 : QString("move failed"));
+                                      finish(ok2 ? makeOk("window", QString("Moved %1 to workspace %2").arg(bestLabel).arg(n))
+                                                 : makeErr("window", detail),
+                                             std::move(done));
+                                  });
                    });
         return;
     }
@@ -615,17 +706,47 @@ void ActionRunner::handleLaunch(const QString &arg, Callback done) {
         forceNew = true;
         target = target.mid(4).trimmed();
     }
+
+    // Optional workspace suffix: e.g. "chromium on workspace 2", "herdr workspace 3", "browser ws 2".
+    int targetWorkspace = 0;
+    static const QRegularExpression wsSuffixRe(
+        "^(.*?)(?:\\s+(?:on|in|to))?\\s+(?:workspace|ws)\\s+([0-9]{1,2})$",
+        QRegularExpression::CaseInsensitiveOption);
+    if (const auto wsMatch = wsSuffixRe.match(target); wsMatch.hasMatch()) {
+        const int wsNum = wsMatch.captured(2).toInt();
+        if (wsNum >= 1 && wsNum <= 20) {
+            targetWorkspace = wsNum;
+            target = wsMatch.captured(1).trimmed();
+        }
+    }
+
     if (target.isEmpty()) {
-        finish(makeErr("launch", "Specify an app name after 'new'"), std::move(done));
+        finish(makeErr("launch", "Specify an app name"), std::move(done));
         return;
     }
 
+    auto maybeSwitchWorkspaceThen = [this, targetWorkspace](std::function<void()> next) {
+        if (targetWorkspace <= 0) {
+            next();
+            return;
+        }
+        const QString wsExpr = QString("hl.dsp.focus({ workspace = \"%1\" })").arg(targetWorkspace);
+        runCommand({"hyprctl", "dispatch", wsExpr}, {}, false, 2500,
+                   [next = std::move(next)](int, const QString &, const QString &) mutable { next(); });
+    };
+
     const QString low = target.toLower();
     if (isSafeUrl(target)) {
-        runCommand({"omarchy", "launch", "browser", target}, {}, true, 3000,
-                   [this, target, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                       finish(rc == 0 ? makeOk("launch", "Opened " + target) : makeErr("launch", err), std::move(done));
-                   });
+        maybeSwitchWorkspaceThen([this, target, targetWorkspace, done = std::move(done)]() mutable {
+            runCommand({"omarchy", "launch", "browser", target}, {}, true, 3000,
+                       [this, target, targetWorkspace, done = std::move(done)](int rc, const QString &,
+                                                                               const QString &err) mutable {
+                           const QString msg = targetWorkspace > 0
+                               ? QString("Opened %1 on workspace %2").arg(target).arg(targetWorkspace)
+                               : ("Opened " + target);
+                           finish(rc == 0 ? makeOk("launch", msg) : makeErr("launch", err), std::move(done));
+                       });
+        });
         return;
     }
     if (low.startsWith("browser ")) {
@@ -634,11 +755,16 @@ void ActionRunner::handleLaunch(const QString &arg, Callback done) {
             finish(makeErr("launch", "Invalid http/https URL"), std::move(done));
             return;
         }
-        runCommand({"omarchy", "launch", "browser", url}, {}, true, 3000,
-                   [this, url, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                       finish(rc == 0 ? makeOk("launch", "Opened browser to " + url) : makeErr("launch", err),
-                              std::move(done));
-                   });
+        maybeSwitchWorkspaceThen([this, url, targetWorkspace, done = std::move(done)]() mutable {
+            runCommand({"omarchy", "launch", "browser", url}, {}, true, 3000,
+                       [this, url, targetWorkspace, done = std::move(done)](int rc, const QString &,
+                                                                            const QString &err) mutable {
+                           const QString msg = targetWorkspace > 0
+                               ? QString("Opened browser to %1 on workspace %2").arg(url).arg(targetWorkspace)
+                               : ("Opened browser to " + url);
+                           finish(rc == 0 ? makeOk("launch", msg) : makeErr("launch", err), std::move(done));
+                       });
+        });
         return;
     }
 
@@ -651,10 +777,16 @@ void ActionRunner::handleLaunch(const QString &arg, Callback done) {
         {"about", {"omarchy", "launch", "about"}},
     };
     if (defaults.contains(low)) {
-        runCommand(defaults.value(low), {}, true, 3000,
-                   [this, low, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                       finish(rc == 0 ? makeOk("launch", "Launched " + low) : makeErr("launch", err), std::move(done));
-                   });
+        maybeSwitchWorkspaceThen([this, low, targetWorkspace, done = std::move(done)]() mutable {
+            runCommand(defaults.value(low), {}, true, 3000,
+                       [this, low, targetWorkspace, done = std::move(done)](int rc, const QString &,
+                                                                            const QString &err) mutable {
+                           const QString msg = targetWorkspace > 0
+                               ? QString("Launched %1 on workspace %2").arg(low).arg(targetWorkspace)
+                               : ("Launched " + low);
+                           finish(rc == 0 ? makeOk("launch", msg) : makeErr("launch", err), std::move(done));
+                       });
+        });
         return;
     }
 
@@ -662,12 +794,17 @@ void ActionRunner::handleLaunch(const QString &arg, Callback done) {
     if (m_appCatalog) {
         if (const auto match = m_appCatalog->findBestMatch(target)) {
             const DesktopApp app = *match;
-            auto doLaunch = [this, app](Callback cb) {
-                runCommand({"gtk-launch", app.id}, {}, true, 3000,
-                           [this, app, cb = std::move(cb)](int rc, const QString &, const QString &err) mutable {
-                               finish(rc == 0 ? makeOk("launch", "Launched " + app.name) : makeErr("launch", err),
-                                      std::move(cb));
-                           });
+            auto doLaunch = [this, app, targetWorkspace, maybeSwitchWorkspaceThen](Callback cb) mutable {
+                maybeSwitchWorkspaceThen([this, app, targetWorkspace, cb = std::move(cb)]() mutable {
+                    runCommand({"gtk-launch", app.id}, {}, true, 3000,
+                               [this, app, targetWorkspace, cb = std::move(cb)](int rc, const QString &,
+                                                                                const QString &err) mutable {
+                                   const QString msg = targetWorkspace > 0
+                                       ? QString("Launched %1 on workspace %2").arg(app.name).arg(targetWorkspace)
+                                       : ("Launched " + app.name);
+                                   finish(rc == 0 ? makeOk("launch", msg) : makeErr("launch", err), std::move(cb));
+                               });
+                });
             };
 
             if (forceNew) {
@@ -675,55 +812,85 @@ void ActionRunner::handleLaunch(const QString &arg, Callback done) {
                 return;
             }
 
-            // Focus an already-open matching window in Hyprland before spawning a duplicate.
+            // Focus (or move to targetWorkspace) an already-open matching window in Hyprland before spawning a duplicate.
+            // Match window class strictly so unrelated terminals/tabs with the app name in their title never hijack launch.
             runCommand({"hyprctl", "-j", "clients"}, {}, false, 2000,
-                       [this, app, doLaunch, done = std::move(done)](int rc, const QString &out,
-                                                                     const QString &) mutable {
+                       [this, app, targetWorkspace, doLaunch, done = std::move(done)](int rc, const QString &out,
+                                                                                      const QString &) mutable {
                            if (rc == 0) {
                                static const QRegularExpression addrRe("^0x[0-9a-fA-F]{1,20}$");
-                               QStringList needles;
+                               QStringList classNeedles;
                                if (!app.wmClass.isEmpty()) {
-                                   needles << app.wmClass.toLower();
+                                   classNeedles << app.wmClass.toLower();
                                }
-                               needles << app.stem.toLower();
+                               classNeedles << app.stem.toLower();
                                const QString shortStem = app.stem.section('.', -1).toLower();
-                               if (!shortStem.isEmpty() && !needles.contains(shortStem)) {
-                                   needles << shortStem;
+                               if (!shortStem.isEmpty() && !classNeedles.contains(shortStem)) {
+                                   classNeedles << shortStem;
                                }
-                               needles << app.name.toLower();
+                               const QString nameLow = app.name.toLower();
+                               if (!classNeedles.contains(nameLow)) {
+                                   classNeedles << nameLow;
+                               }
+                               const bool isWebApp = app.stem.startsWith("chrome-", Qt::CaseInsensitive)
+                                   || app.wmClass.startsWith("chrome-", Qt::CaseInsensitive);
 
+                               QString bestAddr;
+                               int bestScore = 0;
                                for (const auto &v : QJsonDocument::fromJson(out.toUtf8()).array()) {
                                    const auto c = v.toObject();
-                                   if (!c.value("mapped").toBool(true)) {
+                                   const int wsId = c.value("workspace").toObject().value("id").toInt(0);
+                                   if (!c.value("mapped").toBool(true) || c.value("hidden").toBool(false)) {
+                                       continue;
+                                   }
+                                   if (c.contains("workspace") && wsId <= 0) {
                                        continue;
                                    }
                                    const QString cls = c.value("class").toString().toLower();
+                                   const QString initCls = c.value("initialClass").toString().toLower();
                                    const QString title = c.value("title").toString().toLower();
                                    const QString addr = c.value("address").toString();
                                    if (!addrRe.match(addr).hasMatch()) {
                                        continue;
                                    }
-                                   bool hit = false;
-                                   for (const QString &n : needles) {
-                                       if (!n.isEmpty() && (cls == n || cls.contains(n) || title.contains(n))) {
-                                           hit = true;
-                                           break;
+                                   int score = 0;
+                                   for (const QString &n : classNeedles) {
+                                       if (n.isEmpty()) continue;
+                                       if (cls == n || initCls == n) {
+                                           score = std::max(score, 100);
+                                       } else if (n.size() >= 4 && (cls.contains(n) || initCls.contains(n))) {
+                                           score = std::max(score, 80);
                                        }
                                    }
-                                   if (hit) {
-                                       const QString expr = QString("hl.dsp.focus({ window = \"address:%1\" })").arg(addr);
-                                       runCommand({"hyprctl", "dispatch", expr}, {}, false, 2500,
-                                                  [this, app, doLaunch, done = std::move(done)](
-                                                      int rc2, const QString &, const QString &) mutable {
-                                                      if (rc2 == 0) {
-                                                          finish(makeOk("launch", "Focused " + app.name),
-                                                                 std::move(done));
-                                                      } else {
-                                                          doLaunch(std::move(done));
-                                                      }
-                                                  });
-                                       return;
+                                   if (score == 0 && isWebApp && nameLow.size() >= 4 && title.contains(nameLow)) {
+                                       score = 60;
                                    }
+                                   if (score > bestScore) {
+                                       bestScore = score;
+                                       bestAddr = addr;
+                                   }
+                               }
+
+                               if (!bestAddr.isEmpty()) {
+                                   const QString expr = targetWorkspace > 0
+                                       ? QString("hl.dsp.window.move({ workspace = \"%1\", follow = true, window = \"address:%2\" })")
+                                             .arg(targetWorkspace)
+                                             .arg(bestAddr)
+                                       : QString("hl.dsp.focus({ window = \"address:%1\" })").arg(bestAddr);
+                                   runCommand({"hyprctl", "dispatch", expr}, {}, false, 2500,
+                                              [this, app, targetWorkspace, doLaunch, done = std::move(done)](
+                                                  int rc2, const QString &out2, const QString &) mutable {
+                                                  const bool ok2 = (rc2 == 0 && !out2.startsWith("error", Qt::CaseInsensitive));
+                                                  if (ok2) {
+                                                      const QString msg = targetWorkspace > 0
+                                                          ? QString("Moved %1 to workspace %2").arg(app.name).arg(targetWorkspace)
+                                                          : ("Focused " + app.name);
+                                                      finish(makeOk("launch", msg), std::move(done));
+                                                  } else {
+                                                      doLaunch(std::move(done));
+                                                  }
+                                              });
+                                   return;
                                }
                            }
                            doLaunch(std::move(done));
@@ -732,16 +899,9 @@ void ActionRunner::handleLaunch(const QString &arg, Callback done) {
         }
     }
 
-    if (isSafeAppId(low) && !QStandardPaths::findExecutable("gtk-launch").isEmpty()) {
-        runCommand({"gtk-launch", low}, {}, true, 3000,
-                   [this, low, done = std::move(done)](int rc, const QString &, const QString &err) mutable {
-                       finish(rc == 0 ? makeOk("launch", "Launched " + low) : makeErr("launch", err), std::move(done));
-                   });
-        return;
-    }
-
     finish(makeErr("launch",
-                   QString("No installed app matching '%1'. Run action 'apps' to list available apps.").arg(target)),
+                   QString("No installed app matching '%1'. Run action 'apps' to list available apps.").arg(target),
+                   404),
            std::move(done));
 }
 

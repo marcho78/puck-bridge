@@ -20,6 +20,7 @@
 #include <QTcpSocket>
 #include <QUrl>
 #include <algorithm>
+#include <cstdio>
 
 #include "theme.h"
 
@@ -71,6 +72,13 @@ Backend::Backend(Theme *theme, const QString &configPath, const QString &hyprlan
     connect(&m_server, &BridgeServer::runningChanged, this, &Backend::runningChanged);
     connect(&m_server, &BridgeServer::requestLogged, this,
             [this](const QString &ip, const QString &action, const QString &arg, bool ok, const QString &message) {
+                fprintf(stdout, "[puck] %s %s \"%s\" -> %s: %s\n",
+                        ip.toUtf8().constData(),
+                        action.toUtf8().constData(),
+                        arg.toUtf8().constData(),
+                        ok ? "OK" : "ERR",
+                        message.toUtf8().constData());
+                fflush(stdout);
                 recordActivity(ip, action, arg, ok, message);
             });
 
