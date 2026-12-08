@@ -262,29 +262,85 @@ std::optional<SkillProfile> SkillCatalog::parseFile(const QString &path, const Q
         prof.app = prof.name;
     }
 
-    // Extract commands from Markdown tables: | `cmd args` | description |
-    // and bullet lines: - `cmd args` — description
+    // Extract commands from:
+    //  1. Markdown tables: | `cmd args` | description |
+    //  2. Bullet lines: - `cmd args` — description
+    //  3. Fenced shell code blocks (```sh / ```bash / ```zsh / ```shell): cmd args # description
     static const QRegularExpression tableRe("^\\|\\s*`([^`\\n]+)`\\s*\\|\\s*([^|\\n]+)\\|?");
     static const QRegularExpression bulletRe("^\\s*[-*]\\s*`([^`\\n]+)`\\s*(?:[:—–-]|\\s)+(.+)$");
+    static const QRegularExpression headingRe("^#{1,3}\\s+(.+)$");
 
     QSet<QString> seenCmds;
     QMap<QString, int> twoTokCounts;
     QMap<QString, int> oneTokCounts;
 
+    bool inShellFence = false;
+    QString currentHeading;
+
+    auto stripInlineComment = [](const QString &line, QString *commentOut) -> QString {
+        bool inSingle = false;
+        bool inDouble = false;
+        for (qsizetype i = 0; i < line.size(); ++i) {
+            const QChar c = line[i];
+            if (c == '\'' && !inDouble) {
+                inSingle = !inSingle;
+            } else if (c == '"' && !inSingle) {
+                inDouble = !inDouble;
+            } else if (c == '#' && !inSingle && !inDouble && (i == 0 || line[i - 1].isSpace())) {
+                if (commentOut) {
+                    *commentOut = line.mid(i + 1).trimmed();
+                }
+                return line.left(i).trimmed();
+            }
+        }
+        return line.trimmed();
+    };
+
     const QStringList bodyLines = body.split('\n');
     for (const QString &rawLine : bodyLines) {
         const QString line = rawLine.trimmed();
+        if (line.startsWith("```")) {
+            if (inShellFence) {
+                inShellFence = false;
+            } else {
+                const QString lang = line.mid(3).trimmed().toLower();
+                inShellFence = (lang == "sh" || lang == "bash" || lang == "zsh" || lang == "shell");
+            }
+            continue;
+        }
+
+        if (!inShellFence) {
+            if (const auto hm = headingRe.match(line); hm.hasMatch()) {
+                currentHeading = hm.captured(1).trimmed();
+                continue;
+            }
+        }
+
         QString cmd;
         QString desc;
-        auto tm = tableRe.match(line);
-        if (tm.hasMatch()) {
-            cmd = tm.captured(1).trimmed();
-            desc = tm.captured(2).trimmed();
+        if (inShellFence) {
+            if (line.isEmpty() || line.startsWith('#') || line.endsWith('\\')) {
+                continue;
+            }
+            QString cleaned = line;
+            if (cleaned.startsWith("$ ")) {
+                cleaned = cleaned.mid(2).trimmed();
+            }
+            cmd = stripInlineComment(cleaned, &desc);
+            if (desc.isEmpty()) {
+                desc = currentHeading;
+            }
         } else {
-            auto bm = bulletRe.match(line);
-            if (bm.hasMatch()) {
-                cmd = bm.captured(1).trimmed();
-                desc = bm.captured(2).trimmed();
+            auto tm = tableRe.match(line);
+            if (tm.hasMatch()) {
+                cmd = tm.captured(1).trimmed();
+                desc = tm.captured(2).trimmed();
+            } else {
+                auto bm = bulletRe.match(line);
+                if (bm.hasMatch()) {
+                    cmd = bm.captured(1).trimmed();
+                    desc = bm.captured(2).trimmed();
+                }
             }
         }
         if (cmd.isEmpty() || cmd.contains('\n') || cmd.contains("&&") || cmd.contains("||")
@@ -311,15 +367,14 @@ std::optional<SkillProfile> SkillCatalog::parseFile(const QString &path, const Q
     }
 
     // Infer safe allowlisted prefixes: prefer tight 2-token prefixes (e.g. "omarchy-shell om-pg")
-    // when a binary has multiple commands under one subcommand; otherwise allow 1-token safe binaries.
+    // when virtually all commands for a binary share one subcommand (>=85%); otherwise allow the
+    // safe binary itself (e.g. "herdr-app" for ls/status/commands/do).
     QSet<QString> binariesWithTightPrefix;
     for (auto it = twoTokCounts.constBegin(); it != twoTokCounts.constEnd(); ++it) {
         const QStringList toks = it.key().split(' ');
         if (it.value() >= 2 && isSafePrefix(toks)) {
             const int binTotal = oneTokCounts.value(toks[0]);
-            // If >= 60% of this binary's commands share this 2-token prefix (e.g. omarchy-shell om-pg),
-            // lock to the tighter 2-token prefix.
-            if (binTotal > 0 && it.value() * 10 >= binTotal * 6) {
+            if (binTotal > 0 && it.value() * 100 >= binTotal * 85) {
                 if (!prof.prefixes.contains(it.key())) {
                     prof.prefixes.append(it.key());
                 }

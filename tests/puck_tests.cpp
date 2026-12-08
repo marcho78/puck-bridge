@@ -850,6 +850,26 @@ private slots:
         // Editing a skill updates its app label and validates safe prefixes.
         QCOMPARE(reloaded.updateSkill("program-guide", skillPath, "Uber TV Live", "omarchy-shell om-pg"), QString());
         QVERIFY(!reloaded.updateSkill("program-guide", skillPath, "Uber TV Live", "rm -rf").isEmpty());
+
+        // Fenced shell code blocks (e.g. herdr-app --skill) also extract commands and prefixes cleanly.
+        const QString herdrSkill = dir.filePath("herdr-app-SKILL.md");
+        QVERIFY(write(herdrSkill,
+                      "---\nname: herdr-app\ndescription: Drive the Herdr window.\n---\n\n"
+                      "# Herdr\n\n## Inspect\n```sh\n"
+                      "herdr-app ls          # list spaces and tabs\n"
+                      "herdr-app status      # current focus\n"
+                      "herdr-app do space.new --name api --folder /tmp/api\n"
+                      "herdr-app do tab.new --name fix --argv '[\"claude\"]'\n"
+                      "herdr-app do agent.focus --terminal t7\n"
+                      "```\n"));
+        const auto parsedHerdr = SkillCatalog::parseFile(herdrSkill);
+        QVERIFY(parsedHerdr.has_value());
+        QCOMPARE(parsedHerdr->name, QString("herdr-app"));
+        QCOMPARE(parsedHerdr->prefixes, QStringList({"herdr-app"}));
+        QCOMPARE(parsedHerdr->commands.size(), 5);
+        QVERIFY(parsedHerdr->isCommandAllowed({"herdr-app", "ls"}));
+        QVERIFY(parsedHerdr->isCommandAllowed({"herdr-app", "do", "agent.focus", "--terminal", "t7"}));
+        QVERIFY(!parsedHerdr->isCommandAllowed({"rm", "-rf", "/"}));
     }
 };
 
