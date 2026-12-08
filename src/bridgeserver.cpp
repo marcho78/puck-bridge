@@ -223,14 +223,26 @@ void BridgeServer::sendJson(QTcpSocket *socket, int statusCode, const QJsonObjec
         return;
     }
     const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    sendBinary(socket, statusCode, "application/json; charset=utf-8", json,
+               {{"Cache-Control", "no-store"}});
+}
+
+void BridgeServer::sendBinary(QTcpSocket *socket, int statusCode, const QByteArray &contentType,
+                              const QByteArray &payload,
+                              const QList<QPair<QByteArray, QByteArray>> &extraHeaders) {
+    if (!socket || socket->state() != QAbstractSocket::ConnectedState) {
+        return;
+    }
     QByteArray resp;
-    resp.reserve(json.size() + 192);
+    resp.reserve(payload.size() + 256);
     resp += "HTTP/1.1 " + QByteArray::number(statusCode) + " " + statusText(statusCode) + "\r\n";
-    resp += "Content-Type: application/json; charset=utf-8\r\n";
-    resp += "Content-Length: " + QByteArray::number(json.size()) + "\r\n";
-    resp += "Cache-Control: no-store\r\n";
+    resp += "Content-Type: " + contentType + "\r\n";
+    resp += "Content-Length: " + QByteArray::number(payload.size()) + "\r\n";
+    for (const auto &hdr : extraHeaders) {
+        resp += hdr.first + ": " + hdr.second + "\r\n";
+    }
     resp += "Connection: close\r\n\r\n";
-    resp += json;
+    resp += payload;
     socket->write(resp);
     socket->flush();
     socket->disconnectFromHost();
@@ -330,6 +342,33 @@ void BridgeServer::processHttpRequest(QTcpSocket *socket, const QByteArray &raw)
         const AppCatalog *cat = m_runner ? m_runner->appCatalog() : nullptr;
         const QJsonArray arr = cat ? cat->toJson(q, q.isEmpty() ? 200 : 25) : QJsonArray{};
         sendJson(socket, 200, {{"ok", true}, {"count", static_cast<int>(arr.size())}, {"apps", arr}});
+        return;
+    }
+
+    if (method == "GET" && (path == "/apps/icon" || path == "/v1/apps/icon")) {
+        const QUrlQuery uq(queryStr);
+        const QString id = uq.queryItemValue("id", QUrl::FullyDecoded).trimmed();
+        bool okSize = false;
+        int size = uq.queryItemValue("size").toInt(&okSize);
+        if (!okSize) {
+            size = 56;
+        }
+        size = std::clamp(size, 24, 96);
+        const AppCatalog *cat = m_runner ? m_runner->appCatalog() : nullptr;
+        if (id.isEmpty() || !cat) {
+            sendJson(socket, 400, {{"ok", false}, {"error", "Missing 'id' parameter"}});
+            return;
+        }
+        const QByteArray pixels = cat->renderIconRgb565A8(id, size);
+        if (pixels.isEmpty()) {
+            sendJson(socket, 404, {{"ok", false}, {"error", "Icon not found"}});
+            return;
+        }
+        sendBinary(socket, 200, "application/octet-stream", pixels,
+                   {{"Cache-Control", "max-age=300"},
+                    {"X-Icon-Width", QByteArray::number(size)},
+                    {"X-Icon-Height", QByteArray::number(size)},
+                    {"X-Icon-Format", "rgb565a8"}});
         return;
     }
 

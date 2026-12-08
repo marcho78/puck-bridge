@@ -56,6 +56,8 @@ private:
     void handleConnection();
     void processHttpRequest(class QTcpSocket *socket, const QByteArray &raw);
     void sendJson(class QTcpSocket *socket, int statusCode, const QJsonObject &body);
+    void sendBinary(class QTcpSocket *socket, int statusCode, const QByteArray &contentType,
+                    const QByteArray &payload, const QList<QPair<QByteArray, QByteArray>> &extraHeaders = {});
 
     QTcpServer m_server;
     QUdpSocket m_beaconSocket;

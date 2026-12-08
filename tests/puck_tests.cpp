@@ -1,5 +1,6 @@
 #include <QDir>
 #include <QFile>
+#include <QImage>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocalServer>
@@ -169,6 +170,7 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 struct HttpReply {
     int status = 0;
     QJsonObject json;
+    QByteArray rawBody;
 };
 
 HttpReply sendHttp(quint16 port, const QByteArray &method, const QByteArray &path, const QByteArray &key = {},
@@ -211,7 +213,8 @@ HttpReply sendHttp(quint16 port, const QByteArray &method, const QByteArray &pat
     if (parts.size() >= 2) {
         reply.status = parts[1].toInt();
     }
-    reply.json = QJsonDocument::fromJson(raw.mid(sep + 4)).object();
+    reply.rawBody = raw.mid(sep + 4);
+    reply.json = QJsonDocument::fromJson(reply.rawBody).object();
     return reply;
 }
 
@@ -464,6 +467,63 @@ private slots:
         const auto actApps = sendHttp(port, "POST", "/action", key, "{\"action\":\"apps\",\"arg\":\"obs\"}");
         QCOMPARE(actApps.status, 200);
         QCOMPARE(actApps.json.value("data").toArray().first().toObject().value("name").toString(), QString("Obsidian"));
+    }
+
+    void appIconsServeRgb565A8OverBridge() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("apps/icons"));
+
+        // 1. Create a real SVG icon and a real PNG icon.
+        const QString svgPath = dir.filePath("apps/icons/svgapp.svg");
+        QVERIFY(write(svgPath,
+                      "<svg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'>"
+                      "<circle cx='32' cy='32' r='28' fill='#1ae68c'/>"
+                      "</svg>"));
+        QImage pngImg(32, 32, QImage::Format_RGBA8888);
+        pngImg.fill(QColor(0x38, 0x82, 0xF6, 0xFF));
+        const QString pngPath = dir.filePath("apps/icons/pngapp.png");
+        QVERIFY(pngImg.save(pngPath, "PNG"));
+
+        QVERIFY(write(dir.filePath("apps/svgapp.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=SvgApp\nIcon=" + svgPath.toUtf8() + "\nExec=svgapp\n"));
+        QVERIFY(write(dir.filePath("apps/pngapp.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=PngApp\nIcon=pngapp\nExec=pngapp\n"));
+        QVERIFY(write(dir.filePath("apps/noicon.desktop"),
+                      "[Desktop Entry]\nType=Application\nName=NoIconApp\nIcon=definitely-missing-xyz-999\nExec=noicon\n"));
+
+        Backend backend(nullptr, dir.filePath("config.json"), "", false, {dir.filePath("apps")});
+        QVERIFY(backend.startServer("127.0.0.1", 0));
+        const quint16 port = static_cast<quint16>(backend.port());
+        const QByteArray key = backend.secret().toUtf8();
+
+        const auto appsRes = sendHttp(port, "GET", "/apps", key);
+        QCOMPARE(appsRes.status, 200);
+        const QJsonArray arr = appsRes.json.value("apps").toArray();
+        QCOMPARE(arr.size(), 3);
+
+        // Unauthorized request rejected.
+        QCOMPARE(sendHttp(port, "GET", "/apps/icon?id=svgapp.desktop&size=48", "wrong").status, 401);
+
+        // SVG icon rendered to exact 48x48 RGB565A8 (48*48*3 = 6912 bytes) with opaque center pixel.
+        const auto svgRes = sendHttp(port, "GET", "/apps/icon?id=svgapp.desktop&size=48", key);
+        QCOMPARE(svgRes.status, 200);
+        QCOMPARE(svgRes.rawBody.size(), 48 * 48 * 3);
+        const int centerIdx = 24 * 48 + 24;
+        const quint8 centerAlpha = static_cast<quint8>(svgRes.rawBody[48 * 48 * 2 + centerIdx]);
+        QCOMPARE(centerAlpha, static_cast<quint8>(255));
+        const quint8 cornerAlpha = static_cast<quint8>(svgRes.rawBody[48 * 48 * 2 + 0]);
+        QCOMPARE(cornerAlpha, static_cast<quint8>(0));
+
+        // PNG icon resolved from adjacent icons/ folder and rendered to 56x56 RGB565A8.
+        const auto pngRes = sendHttp(port, "GET", "/apps/icon?id=pngapp.desktop&size=56", key);
+        QCOMPARE(pngRes.status, 200);
+        QCOMPARE(pngRes.rawBody.size(), 56 * 56 * 3);
+        const quint8 pngCenterAlpha = static_cast<quint8>(pngRes.rawBody[56 * 56 * 2 + 28 * 56 + 28]);
+        QCOMPARE(pngCenterAlpha, static_cast<quint8>(255));
+
+        // Missing icon returns 404.
+        const auto missingRes = sendHttp(port, "GET", "/apps/icon?id=noicon.desktop&size=48", key);
+        QCOMPARE(missingRes.status, 404);
     }
 
     void themeFallsBack() {

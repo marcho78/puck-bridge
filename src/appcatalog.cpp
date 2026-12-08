@@ -2,9 +2,14 @@
 
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
+#include <QImage>
 #include <QJsonObject>
+#include <QPainter>
+#include <QRectF>
 #include <QSet>
 #include <QStandardPaths>
+#include <QSvgRenderer>
 #include <QTextStream>
 #include <algorithm>
 
@@ -68,6 +73,7 @@ std::optional<DesktopApp> AppCatalog::parseDesktopFile(const QString &path, cons
     QString name;
     QString genericName;
     QString wmClass;
+    QString iconName;
     QString execVal;
     QStringList keywords;
     bool hidden = false;
@@ -103,6 +109,8 @@ std::optional<DesktopApp> AppCatalog::parseDesktopFile(const QString &path, cons
             genericName = val;
         } else if (key == "StartupWMClass") {
             wmClass = val;
+        } else if (key == "Icon") {
+            iconName = val;
         } else if (key == "Exec") {
             execVal = val;
         } else if (key == "Keywords") {
@@ -133,8 +141,106 @@ std::optional<DesktopApp> AppCatalog::parseDesktopFile(const QString &path, cons
     app.name = name;
     app.genericName = genericName;
     app.wmClass = wmClass;
+    app.iconName = iconName;
     app.keywords = keywords;
     return app;
+}
+
+QString AppCatalog::resolveIconPath(const QString &iconName, const QStringList &extraIconDirs) {
+    const QString trimmed = iconName.trimmed();
+    if (trimmed.isEmpty()) {
+        return {};
+    }
+
+    // 1. Direct absolute path (common for custom Omarchy plugins & Electron/AppImage apps).
+    if (trimmed.startsWith('/')) {
+        if (QFileInfo::exists(trimmed) && QFileInfo(trimmed).isFile()) {
+            return trimmed;
+        }
+        return {};
+    }
+
+    // Strip extension if an icon name included one (e.g. "foo.png"), while keeping exact match first.
+    QString baseName = trimmed;
+    for (const char *ext : {".png", ".svg", ".svgz", ".webp", ".xpm", ".ico", ".jpg", ".jpeg"}) {
+        if (baseName.endsWith(QLatin1String(ext), Qt::CaseInsensitive)) {
+            baseName.chop(static_cast<qsizetype>(strlen(ext)));
+            break;
+        }
+    }
+
+    static const QStringList exts = {".svg", ".png", ".webp", ".xpm", ".ico", ".jpg"};
+    auto tryDir = [&](const QString &dirPath) -> QString {
+        if (dirPath.isEmpty()) {
+            return {};
+        }
+        const QString direct = dirPath + "/" + trimmed;
+        if (QFileInfo::exists(direct) && QFileInfo(direct).isFile()) {
+            return direct;
+        }
+        for (const QString &ext : exts) {
+            const QString cand = dirPath + "/" + baseName + ext;
+            if (QFileInfo::exists(cand) && QFileInfo(cand).isFile()) {
+                return cand;
+            }
+        }
+        return {};
+    };
+
+    // Caller-provided directories (e.g. adjacent icon folders in tests or custom installs).
+    for (const QString &d : extraIconDirs) {
+        if (const QString hit = tryDir(d); !hit.isEmpty()) {
+            return hit;
+        }
+    }
+
+    const QString home = QDir::homePath();
+    // User-level icon directories first so Omarchy theme overrides win over system defaults.
+    static const QStringList sizeOrder = {
+        "scalable", "128x128", "64x64", "256x256", "48x48", "96x96", "512x512", "32x32",
+    };
+
+    QStringList searchDirs;
+    searchDirs << (home + "/.local/share/applications/icons");
+    searchDirs << (home + "/.local/share/icons");
+    for (const QString &sz : sizeOrder) {
+        searchDirs << (home + "/.local/share/icons/hicolor/" + sz + "/apps");
+    }
+
+    // System XDG icon themes & hicolor + pixmaps + Flatpak exports.
+    const QString xdgData = qEnvironmentVariable("XDG_DATA_DIRS");
+    QStringList dataBases = xdgData.isEmpty() ? QStringList{"/usr/local/share", "/usr/share"}
+                                              : xdgData.split(':', Qt::SkipEmptyParts);
+    if (!dataBases.contains("/usr/share")) {
+        dataBases << "/usr/share";
+    }
+    dataBases << (home + "/.local/share/flatpak/exports/share");
+    dataBases << "/var/lib/flatpak/exports/share";
+
+    static const QStringList themes = {"hicolor", "Papirus-Dark", "Papirus", "Adwaita", "breeze-dark", "Yaru"};
+    for (const QString &base : dataBases) {
+        const QString cleanBase = QDir::cleanPath(base);
+        for (const QString &th : themes) {
+            for (const QString &sz : sizeOrder) {
+                searchDirs << (cleanBase + "/icons/" + th + "/" + sz + "/apps");
+            }
+        }
+        searchDirs << (cleanBase + "/pixmaps");
+    }
+    // Secondary category lookup for utility/system apps (e.g. preferences, utilities-terminal).
+    for (const QString &th : themes) {
+        for (const char *cat : {"categories", "devices", "places", "mimetypes"}) {
+            searchDirs << (QString("/usr/share/icons/%1/scalable/%2").arg(th, cat));
+            searchDirs << (QString("/usr/share/icons/%1/48x48/%2").arg(th, cat));
+        }
+    }
+
+    for (const QString &d : searchDirs) {
+        if (const QString hit = tryDir(d); !hit.isEmpty()) {
+            return hit;
+        }
+    }
+    return {};
 }
 
 void AppCatalog::reload() {
@@ -164,7 +270,11 @@ void AppCatalog::reload() {
                 seenIds.insert(id);
             }
             if (parsed.has_value()) {
-                found.append(*parsed);
+                DesktopApp app = *parsed;
+                const QStringList extraDirs = {dirPath + "/icons", dirPath};
+                const QString iconKey = app.iconName.isEmpty() ? app.stem : app.iconName;
+                app.iconPath = resolveIconPath(iconKey, extraDirs);
+                found.append(std::move(app));
             }
         }
     }
@@ -174,7 +284,105 @@ void AppCatalog::reload() {
     });
 
     m_apps = std::move(found);
+    m_iconCache.clear();
     emit changed();
+}
+
+std::optional<DesktopApp> AppCatalog::findById(const QString &id) const {
+    const QString clean = id.trimmed();
+    if (clean.isEmpty()) {
+        return std::nullopt;
+    }
+    for (const DesktopApp &app : m_apps) {
+        if (app.id.compare(clean, Qt::CaseInsensitive) == 0
+            || app.stem.compare(clean, Qt::CaseInsensitive) == 0) {
+            return app;
+        }
+    }
+    return std::nullopt;
+}
+
+QByteArray AppCatalog::renderIconRgb565A8(const QString &id, int size) const {
+    const int dim = std::clamp(size, 24, 96);
+    const auto appOpt = findById(id);
+    if (!appOpt.has_value() || appOpt->iconPath.isEmpty()) {
+        return {};
+    }
+
+    const QString cacheKey = appOpt->id + "@" + QString::number(dim);
+    if (const auto it = m_iconCache.constFind(cacheKey); it != m_iconCache.constEnd()) {
+        return it.value();
+    }
+
+    const QString path = appOpt->iconPath;
+    QImage canvas(dim, dim, QImage::Format_ARGB32_Premultiplied);
+    canvas.fill(Qt::transparent);
+
+    bool rendered = false;
+    if (path.endsWith(".svg", Qt::CaseInsensitive) || path.endsWith(".svgz", Qt::CaseInsensitive)) {
+        QSvgRenderer svg(path);
+        if (svg.isValid()) {
+            QSizeF srcSize = svg.defaultSize();
+            if (srcSize.width() <= 0 || srcSize.height() <= 0) {
+                srcSize = QSizeF(dim, dim);
+            }
+            const qreal scale = std::min(static_cast<qreal>(dim) / srcSize.width(),
+                                         static_cast<qreal>(dim) / srcSize.height());
+            const qreal w = srcSize.width() * scale;
+            const qreal h = srcSize.height() * scale;
+            const QRectF target((dim - w) * 0.5, (dim - h) * 0.5, w, h);
+
+            QPainter painter(&canvas);
+            painter.setRenderHint(QPainter::Antialiasing, true);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            svg.render(&painter, target);
+            painter.end();
+            rendered = true;
+        }
+    } else {
+        QImage src(path);
+        if (!src.isNull()) {
+            const QImage scaled = src.scaled(dim, dim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+            QPainter painter(&canvas);
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+            painter.drawImage((dim - scaled.width()) / 2, (dim - scaled.height()) / 2, scaled);
+            painter.end();
+            rendered = true;
+        }
+    }
+
+    if (!rendered) {
+        return {};
+    }
+
+    // Convert to straight (non-premultiplied) RGBA8888 for LVGL v9 RGB565A8 planar layout:
+    // Plane 0: dim * dim * 2 bytes little-endian RGB565
+    // Plane 1: dim * dim * 1 byte A8 alpha
+    const QImage rgba = canvas.convertToFormat(QImage::Format_RGBA8888);
+    const int pxCount = dim * dim;
+    QByteArray out;
+    out.resize(pxCount * 3);
+    auto *rgbPlane = reinterpret_cast<quint16 *>(out.data());
+    auto *alphaPlane = reinterpret_cast<quint8 *>(out.data() + pxCount * 2);
+
+    for (int y = 0; y < dim; ++y) {
+        const uchar *line = rgba.constScanLine(y);
+        for (int x = 0; x < dim; ++x) {
+            const int idx = y * dim + x;
+            const quint8 r = line[x * 4 + 0];
+            const quint8 g = line[x * 4 + 1];
+            const quint8 b = line[x * 4 + 2];
+            const quint8 a = line[x * 4 + 3];
+            rgbPlane[idx] = static_cast<quint16>(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+            alphaPlane[idx] = a;
+        }
+    }
+
+    if (m_iconCache.size() >= 256) {
+        m_iconCache.clear();
+    }
+    m_iconCache.insert(cacheKey, out);
+    return out;
 }
 
 int AppCatalog::scoreMatch(const DesktopApp &app, const QString &query) {
@@ -191,6 +399,9 @@ int AppCatalog::scoreMatch(const DesktopApp &app, const QString &query) {
     const QString genericLow = app.genericName.toLower();
     const QString wmLow = app.wmClass.toLower();
 
+    if (app.id.compare(q, Qt::CaseInsensitive) == 0) {
+        return 105;
+    }
     if (nameLow == q || stemLow == q || shortStem == q || wmLow == q) {
         return 100;
     }
@@ -285,6 +496,7 @@ QJsonArray AppCatalog::toJson(const QString &query, int limit) const {
         QJsonObject obj;
         obj["name"] = app.name;
         obj["id"] = app.id;
+        obj["hasIcon"] = !app.iconPath.isEmpty();
         if (!app.genericName.isEmpty()) {
             obj["generic"] = app.genericName;
         }

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <QByteArray>
 #include <QFileSystemWatcher>
+#include <QHash>
 #include <QJsonArray>
 #include <QList>
 #include <QObject>
@@ -15,6 +17,8 @@ struct DesktopApp {
     QString name;        // Name=
     QString genericName; // GenericName=
     QString wmClass;     // StartupWMClass=
+    QString iconName;    // Icon= from [Desktop Entry]
+    QString iconPath;    // Resolved absolute path to PNG/SVG/etc. (empty if none found)
     QStringList keywords;
 };
 
@@ -29,11 +33,18 @@ public:
 
     void reload();
     QList<DesktopApp> apps() const { return m_apps; }
+    std::optional<DesktopApp> findById(const QString &id) const;
     std::optional<DesktopApp> findBestMatch(const QString &query) const;
     QList<DesktopApp> search(const QString &query, int limit = 15) const;
     QJsonArray toJson(const QString &query = {}, int limit = 30) const;
 
+    // Renders an app's desktop icon (PNG/SVG/etc.) into raw LVGL v9 RGB565A8 pixels
+    // (size*size*2 bytes little-endian RGB565 followed by size*size bytes A8 alpha).
+    // Returns empty QByteArray if the app has no renderable icon.
+    QByteArray renderIconRgb565A8(const QString &id, int size = 56) const;
+
     static QStringList defaultSearchDirs();
+    static QString resolveIconPath(const QString &iconName, const QStringList &extraIconDirs = {});
 
 signals:
     void changed();
@@ -44,6 +55,7 @@ private:
 
     QStringList m_dirs;
     QList<DesktopApp> m_apps;
+    mutable QHash<QString, QByteArray> m_iconCache;
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
 };
