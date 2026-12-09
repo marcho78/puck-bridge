@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Pull latest changes (if tracking a remote), rebuild, test, reinstall, and restart puck.service.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+if git rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then
+  echo "==> Pulling latest commits..."
+  git pull --ff-only
+fi
+
+echo "==> Rebuilding and testing..."
+./bin/build
+./bin/test --output-on-failure
+
+echo "==> Reinstalling to ~/.local and restarting puck.service..."
+cmake --install build --prefix "$HOME/.local"
+install -Dm644 share/puck.service "$HOME/.config/systemd/user/puck.service"
+systemctl --user daemon-reload
+systemctl --user restart puck.service
+
+sleep 1
+echo "==> Health check:"
+curl -fsS http://127.0.0.1:8765/health && echo ""

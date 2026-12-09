@@ -236,13 +236,13 @@ private slots:
             QVERIFY(backend.secret().size() >= 24);
             firstSecret = backend.secret();
             QVERIFY(backend.addShortcut("deploy", "omarchy launch terminal"));
-            backend.setPuckIp("192.168.1.134");
+            backend.setPuckIp("192.168.1.50");
             QVERIFY(!backend.addShortcut("bad name!", "echo hi"));
         }
         {
             Backend reloaded(nullptr, cfgPath, "", false);
             QCOMPARE(reloaded.secret(), firstSecret);
-            QCOMPARE(reloaded.puckIp(), QString("192.168.1.134"));
+            QCOMPARE(reloaded.puckIp(), QString("192.168.1.50"));
             QVERIFY(reloaded.actionRunner()->shortcuts().contains("deploy"));
             reloaded.rotateSecret();
             QVERIFY(reloaded.secret() != firstSecret);

@@ -1,1 +1,16 @@
 /build/
+
+# Never commit local runtime configs, secrets, keys, or personal databases
+config.json
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.env
+*.env.*
+*.key
+*.pem
+*.p12
+*secret*
+*.log

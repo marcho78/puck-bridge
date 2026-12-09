@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Uninstall Puck binary, launcher entry, icon, and systemd user service.
+# Pass --purge to also remove ~/.config/puck (bridge secret, shortcuts, attached skills).
+set -euo pipefail
+
+PURGE=false
+if [[ "${1:-}" == "--purge" ]]; then
+  PURGE=true
+fi
+
+echo "==> Stopping and disabling puck.service..."
+systemctl --user disable --now puck.service 2>/dev/null || true
+rm -f "$HOME/.config/systemd/user/puck.service"
+systemctl --user daemon-reload 2>/dev/null || true
+
+echo "==> Removing installed files from ~/.local..."
+rm -f "$HOME/.local/bin/puck"
+rm -f "$HOME/.local/share/applications/puck.desktop"
+rm -f "$HOME/.local/share/icons/hicolor/scalable/apps/puck.svg"
+rm -rf "$HOME/.local/share/licenses/puck"
+
+if [[ "$PURGE" == "true" ]]; then
+  echo "==> Purging ~/.config/puck..."
+  rm -rf "$HOME/.config/puck"
+else
+  echo "==> Kept ~/.config/puck (run './bin/uninstall --purge' to delete your bridge config & secret)."
+fi
+
+echo "==> Puck uninstalled."

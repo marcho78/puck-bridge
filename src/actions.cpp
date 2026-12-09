@@ -483,9 +483,49 @@ void ActionRunner::handleWindow(const QString &arg, Callback done) {
     if (low == "close" || low == "kill") {
         runCommand({"hyprctl", "dispatch", "hl.dsp.window.close()"}, {}, false, 3000,
                    [this, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
+                       const bool ok = (rc == 0 && !out.startsWith("error", Qt::CaseInsensitive));
                        const QString detail = !err.isEmpty() ? err : (!out.isEmpty() ? out : QString("close failed"));
-                       finish(rc == 0 ? makeOk("window", "Closed active window") : makeErr("window", detail),
+                       finish(ok ? makeOk("window", "Closed active window") : makeErr("window", detail),
                               std::move(done));
+                   });
+        return;
+    }
+    if (low.startsWith("close ") || low.startsWith("kill ")) {
+        const QString query = arg.mid(low.startsWith("close ") ? 6 : 5).trimmed();
+        if (!isSafeToken(query)) {
+            finish(makeErr("window", "Invalid window close query"), std::move(done));
+            return;
+        }
+        runCommand({"hyprctl", "-j", "clients"}, {}, false, 3000,
+                   [this, query, done = std::move(done)](int rc, const QString &out, const QString &err) mutable {
+                       if (rc != 0) {
+                           finish(makeErr("window", err.isEmpty() ? "hyprctl failed" : err), std::move(done));
+                           return;
+                       }
+                       static const QRegularExpression addrRe("^0x[0-9a-fA-F]{1,20}$");
+                       const QString needle = query.toLower();
+                       for (const auto &v : QJsonDocument::fromJson(out.toUtf8()).array()) {
+                           const auto c = v.toObject();
+                           if (!c.value("mapped").toBool(false) || c.value("hidden").toBool(false)) continue;
+                           const QString hay = (c.value("class").toString() + " " + c.value("title").toString()).toLower();
+                           const QString addr = c.value("address").toString();
+                           if (hay.contains(needle) && addrRe.match(addr).hasMatch()) {
+                               const QString label = c.value("class").toString().isEmpty()
+                                   ? c.value("title").toString()
+                                   : c.value("class").toString();
+                               const QString expr = QString("hl.dsp.window.close({ window = \"address:%1\" })").arg(addr);
+                               runCommand({"hyprctl", "dispatch", expr}, {}, false, 3000,
+                                          [this, label, done = std::move(done)](int rc2, const QString &out2,
+                                                                                const QString &err2) mutable {
+                                              const bool ok2 = (rc2 == 0 && !out2.startsWith("error", Qt::CaseInsensitive));
+                                              const QString detail = !err2.isEmpty() ? err2 : (!out2.isEmpty() ? out2 : QString("close failed"));
+                                              finish(ok2 ? makeOk("window", "Closed " + label) : makeErr("window", detail),
+                                                     std::move(done));
+                                          });
+                               return;
+                           }
+                       }
+                       finish(makeErr("window", QString("No open window matching '%1'").arg(query)), std::move(done));
                    });
         return;
     }

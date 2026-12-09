@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Build, test, install Puck locally (~/.local), and enable the systemd user bridge service.
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+echo "==> Building Puck..."
+./bin/build
+
+echo "==> Running unit tests..."
+./bin/test --output-on-failure
+
+echo "==> Installing binary, desktop entry, and icon to ~/.local..."
+cmake --install build --prefix "$HOME/.local"
+
+echo "==> Installing systemd user service (puck.service)..."
+install -Dm644 share/puck.service "$HOME/.config/systemd/user/puck.service"
+systemctl --user daemon-reload
+systemctl --user enable --now puck.service
+
+sleep 1
+if curl -fsS http://127.0.0.1:8765/health >/dev/null 2>&1; then
+  echo "==> Puck bridge is running:"
+  curl -fsS http://127.0.0.1:8765/health
+  echo ""
+else
+  echo "==> Warning: puck.service started but http://127.0.0.1:8765/health did not respond yet."
+  echo "    Check logs with: journalctl --user -u puck.service -n 30 --no-pager"
+fi
+
+echo ""
+echo "Next steps:"
+echo "  1. If UFW is enabled, allow LAN access to port 8765:"
+echo "     sudo ufw allow from 192.168.0.0/16 to any port 8765 proto tcp comment 'Puck OS bridge'"
+echo "  2. Launch 'Puck' from your app launcher (Super + Space -> Puck) to copy your Bridge URL & Secret."
+echo "  3. Pair this machine in Puck Console -> System -> Devices."

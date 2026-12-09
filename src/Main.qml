@@ -2235,7 +2235,7 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 implicitHeight: 42
                 focus: true
-                placeholderText: qsTr("e.g. 192.168.1.134")
+                placeholderText: qsTr("e.g. 192.168.1.50")
                 onAccepted: puckIpDialog.accept()
             }
         }
