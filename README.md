@@ -1,8 +1,8 @@
-# Puck — Omarchy Companion & LAN Bridge
+# Puck Bridge — Omarchy Companion & LAN Bridge
 
 ![Puck Omarchy Companion](docs/screenshot.png)
 
-Native C++17 / Qt 6 Quick companion app and authenticated LAN HTTP bridge connecting your **Omarchy** (Hyprland) Linux desktops to **Puck OS** on the Waveshare ESP32-S3-Touch-AMOLED-1.75C.
+Native C++17 / Qt 6 Quick companion app and authenticated LAN HTTP bridge connecting your **Omarchy** (Hyprland) Linux desktops to **[Puck OS](https://github.com/marcho78/puckos)** on the Waveshare ESP32-S3-Touch-AMOLED-1.75C.
 
 ## Features
 
@@ -32,6 +32,8 @@ Optional (already included on Omarchy): `hyprland` (`hyprctl`), `libnotify` (`no
 ### One-Command Install (Recommended)
 
 ```bash
+git clone https://github.com/marcho78/puck-bridge.git
+cd puck-bridge
 ./bin/install
 ```
 
